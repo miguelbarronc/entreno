@@ -5,7 +5,9 @@ import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rut
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } from './respaldo.js';
 import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
 
-export const VERSION = '0.2.2';
+import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
+
+export const VERSION = '0.3.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -235,10 +237,16 @@ function listaEjercicios(ejercicios) {
 
 async function rutinas() {
   const lista = (await todos('rutinas')).sort((a, b) => (b.activa - a.activa) || a.nombre.localeCompare(b.nombre));
+  const pendIA = await sugerenciasIAPendientes();
   vista.innerHTML = `
     <div class="tarjeta"><h2>Importar rutina</h2>
       <p class="tenue">Elige el archivo .json desde Archivos → Google Drive → ENTRENAMIENTO → RUTINAS → _por_cargar.</p>
       <input type="file" id="archivo-rutina" accept="application/json,.json">
+    </div>
+    <div class="tarjeta"><h2>Sugerencias de la IA</h2>
+      <p class="tenue">Archivo <b>sugerencias_AAAA-MM-DD.json</b> de ENTRENAMIENTO → SUGERENCIAS. Se aplican en la siguiente sesión de cada ejercicio, en lugar de la sugerencia automática.</p>
+      ${pendIA.length ? `<ul class="tenue">${pendIA.map((s) => `<li>${esc(s.ejercicio)}: ${esc(Array.isArray(s.propuesta.peso) ? s.propuesta.peso.join('/') : s.propuesta.peso)} ${esc(s.propuesta.unidad)} × ${esc(Array.isArray(s.propuesta.reps) ? s.propuesta.reps.join('-') : s.propuesta.reps)}</li>`).join('')}</ul>` : '<p class="tenue">Sin sugerencias pendientes.</p>'}
+      <input type="file" id="archivo-sug" accept="application/json,.json">
     </div>
     ${lista.length ? '' : '<p class="tenue">Todavía no hay rutinas.</p>'}
     ${lista.map((r) => `
@@ -267,6 +275,19 @@ async function rutinas() {
       rutinas();
     } catch (e) {
       aviso(`No se pudo importar: ${e.message}`, 'error');
+      registrarError('rutinas', e.message, e.stack);
+      ev.target.value = '';
+    }
+  };
+  $('#archivo-sug').onchange = async (ev) => {
+    try {
+      const a = await leerArchivo(ev.target);
+      if (!a) return;
+      const res = await importarSugerenciasIA(JSON.parse(a.texto));
+      aviso(`${res.cargadas} sugerencias cargadas${res.noEncontrados.length ? `. No encontré: ${res.noEncontrados.join(', ')}` : '.'}`, res.noEncontrados.length ? 'error' : '');
+      rutinas();
+    } catch (e) {
+      aviso(`No se pudieron cargar: ${e.message}`, 'error');
       registrarError('rutinas', e.message, e.stack);
       ev.target.value = '';
     }

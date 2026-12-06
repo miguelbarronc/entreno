@@ -2,6 +2,7 @@
 // Cada serie se guarda al tocar ✓, así que si iOS cierra la app no se pierde nada.
 import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError } from './db.js';
 import { textoEsquema } from './rutinas.js';
+import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado } from './progresion.js';
 
 let ctx = null;      // utilidades de app.js: vista, $, esc, aviso, confirmar, ir
 let S = null;        // estado de la pantalla: { sesion, bloques }
@@ -73,12 +74,14 @@ export async function reanudar() {
 async function historial(ejercicioId, calent, sesionId) {
   const filas = (await todosPorIndice('series', 'ejercicio_id', ejercicioId))
     .filter((s) => s.sesion_id !== sesionId && !!s.es_calentamiento === !!calent);
-  if (!filas.length) return { ultima: null, mejor: null };
-  const idUlt = Math.max(...filas.map((s) => s.sesion_id));
-  const ses = await obtener('sesiones', idUlt);
-  const ultima = { fecha: ses?.fecha || '', series: filas.filter((s) => s.sesion_id === idUlt).sort((a, b) => a.num_serie - b.num_serie) };
+  if (!filas.length) return { ultima: null, mejor: null, sesiones: [] };
+  // Sesiones anteriores de este ejercicio, la más reciente primero (para las reglas de progresión).
+  const ids = [...new Set(filas.map((s) => s.sesion_id))].sort((a, b) => b - a);
+  const sesiones = ids.slice(0, 8).map((id) => filas.filter((s) => s.sesion_id === id).sort((a, b) => a.num_serie - b.num_serie));
+  const ses = await obtener('sesiones', ids[0]);
+  const ultima = { fecha: ses?.fecha || '', series: sesiones[0] };
   const e1s = filas.map((s) => s.e1rm_kg).filter((x) => x > 0);
-  return { ultima, mejor: e1s.length ? Math.max(...e1s) : null };
+  return { ultima, mejor: e1s.length ? Math.max(...e1s) : null, sesiones };
 }
 
 const objetivo = (e, j) => (Array.isArray(e.reps_por_serie) ? `${e.reps_por_serie[j] ?? e.reps_por_serie.at(-1)}` : (e.reps_min === e.reps_max ? `${e.reps_min}` : `${e.reps_min}-${e.reps_max}`));
@@ -90,8 +93,19 @@ async function cargar(sesion) {
   if (!UNIDADES.includes(sesion.unidad)) sesion.unidad = await leerConfig('unidad_peso', 'kg');
   const u = sesion.unidad;
   const bloques = [];
+  const iaPend = await sugerenciasIAPendientes();
+  sesion.sugerencias = sesion.sugerencias || {};
   for (const [i, e] of sesion.plan.entries()) {
-    const { ultima, mejor } = await historial(e.ejercicio_id, e.calentamiento, sesion.id);
+    const { ultima, mejor, sesiones } = await historial(e.ejercicio_id, e.calentamiento, sesion.id);
+    const incKg = catalogo.get(e.ejercicio_id)?.incremento_kg || 2.5;
+    // La sugerencia se calcula una vez al abrir la sesión y se conserva (no cambia mientras entrenas).
+    if (!(i in sesion.sugerencias)) {
+      const ia = e.calentamiento ? null : iaPend.find((s) => s.ejercicio_id === e.ejercicio_id);
+      sesion.sugerencias[i] = ia ? desdeIA(ia, e, u) : sugerir(e, sesiones, u, incKg);
+    }
+    const sg = sesion.sugerencias[i];
+    const sgPeso = (j) => (sg && sg.pesos[j] !== undefined ? convertir(sg.pesos[j], sg.unidad, u) : undefined);
+    const sgReps = (j) => (sg && sg.reps[j] !== undefined ? sg.reps[j] : undefined);
     const mias = guardadas.filter((s) => s.orden_plan === i);
     const n = Math.max(e.series + (sesion.extras?.[i] || 0), ...mias.map((s) => s.num_serie), 1);
     const filas = [];
@@ -105,13 +119,12 @@ async function cargar(sesion) {
       if (pesoB !== undefined && pesoB !== '' && b.unidad && b.unidad !== u && Number.isFinite(num(pesoB))) pesoB = convertir(num(pesoB), b.unidad, u);
       filas.push({
         id: null, hecha: false, auto: !b, // auto: precargada, todavía sin tocar
-        peso: pesoB ?? (prev ? pesoEn(prev, u) : undefined) ?? (pesoAnt !== undefined && pesoAnt !== '' ? pesoAnt : ''),
-        reps: b?.reps ?? prev?.reps ?? repsBase(e, j),
+        peso: pesoB ?? sgPeso(j) ?? (prev ? pesoEn(prev, u) : undefined) ?? (pesoAnt !== undefined && pesoAnt !== '' ? pesoAnt : ''),
+        reps: b?.reps ?? sgReps(j) ?? prev?.reps ?? repsBase(e, j),
         rir: e.calentamiento ? null : (b?.rir ?? 2),
       });
     }
-    const incKg = catalogo.get(e.ejercicio_id)?.incremento_kg || 2.5;
-    bloques.push({ e, incKg, inc: incEn(incKg, u), ultima, mejor, filas, editando: new Set() });
+    bloques.push({ e, incKg, sg, inc: incEn(incKg, u), ultima, mejor, filas, editando: new Set() });
   }
   S = { sesion, bloques };
 }
@@ -119,6 +132,7 @@ async function cargar(sesion) {
 // ---------- pantalla ----------
 export async function pantallaSesion(sesion) {
   await cargar(sesion);
+  await persistir(S.sesion); // guarda las sugerencias calculadas para que no cambien al reabrir
   const { vista, esc } = ctx;
   ctx.$('#titulo').textContent = 'Sesión';
   vista.innerHTML = `
@@ -184,6 +198,12 @@ function pintarBloque(i) {
     ? `Última vez (${esc(b.ultima.fecha)}, ${S.sesion.unidad}): ${b.ultima.series.map((s) => `${kg(pesoEn(s, S.sesion.unidad))}×${s.reps}`).join(', ')}`
     : 'Primera vez: anota el peso con el que trabajes.';
   const hechas = b.filas.filter((f) => f.hecha).length;
+  const sg = b.sg;
+  const u = S.sesion.unidad;
+  const ICONO = { subir: '⬆️', bajar: '⬇️', reps: '➕', mantener: '⏸️', ia: '🤖' };
+  const sgHtml = sg ? `<div class="sug ${sg.tipo}">${ICONO[sg.tipo] || '💡'} <b>${sg.origen === 'IA' ? 'Sugerencia IA' : 'Hoy'}:</b> ${textoSug(sg, u)}
+      <div class="sug-motivo">${esc(sg.motivo)}</div></div>` : '';
+  const estHtml = sg?.estancado ? '<div class="sug bajar">⚠️ 3 sesiones sin mejorar. Prueba bajar 10 % y volver a subir, o pide a tu coach una variante.</div>' : '';
   const html = `
     <div class="tarjeta ej ${e.calentamiento ? 'calent' : ''} ${e.biserie ? 'biserie' : ''} ${hechas === b.filas.length ? 'completo' : ''}">
       <div class="ej-nombre">${esc(e.nombre)}</div>
@@ -191,6 +211,7 @@ function pintarBloque(i) {
       ${e.notas ? `<div class="ej-detalle">📝 ${esc(e.notas)}</div>` : ''}
       ${e.alternativa ? `<div class="ej-detalle">↔ ${esc(e.alternativa)}</div>` : ''}
       <div class="ej-detalle ultima">${ult}</div>
+      ${sgHtml}${estHtml}
       ${b.filas.map((f, j) => filaHtml(i, j, f)).join('')}
       <div class="fila" style="margin-top:6px">
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
@@ -199,6 +220,13 @@ function pintarBloque(i) {
     </div>`;
   const nodo = document.getElementById(`ej-${i}`);
   if (nodo) nodo.innerHTML = html;
+}
+
+function textoSug(sg, u) {
+  const p = sg.pesos.map((x) => kg(convertir(x, sg.unidad, u)));
+  return p.every((x) => x === p[0])
+    ? `${p[0]} ${u} × ${sg.reps.join('-')}`
+    : `${p.map((x, j) => `${x}×${sg.reps[j]}`).join(', ')} ${u}`;
 }
 
 function filaHtml(i, j, f) {
@@ -563,6 +591,11 @@ async function pantallaTerminar() {
         await tx.put('config', { clave: 'sesion_en_curso', valor: null });
         await tx.put('config', { clave: 'posicion_siguiente', valor: (s.posicion % s.total_posiciones) + 1 });
       });
+      // Registro de sugerencias (aceptada / modificada / omitida). Si falla, la sesión ya quedó guardada.
+      try {
+        const porPlan = Object.fromEntries(S.bloques.map((b, i) => [i, b.filas.filter((f) => f.hecha && f.serie).map((f) => f.serie)]));
+        await registrarResultado(s, abierta.sugerencias, porPlan);
+      } catch (e) { registrarError('sugerencias', e.message, e.stack); }
       cerrar();
       ctx.aviso(`Sesión guardada: ${r.efectivas} series, ${r.min} min.`);
       await pantallaGuardada(s.id);
