@@ -28,13 +28,13 @@ html, body {
 .barra-sup {
   position: sticky; top: 0; z-index: 5;
   padding: calc(var(--sup) + 10px) 16px 10px;
-  background: rgba(15, 17, 21, .95);
+  background: var(--fondo);
   border-bottom: 1px solid var(--borde);
 }
 .barra-sup h1 { margin: 0; font-size: 20px; }
 
 main {
-  padding: 12px 14px calc(var(--inf) + 90px);
+  padding: 12px 14px calc(var(--inf) + 110px);
   max-width: 720px; margin: 0 auto;
 }
 
@@ -42,8 +42,11 @@ main {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
   display: flex;
   padding: 6px 4px calc(var(--inf) + 6px);
-  background: rgba(15, 17, 21, .97);
+  background: var(--fondo);
   border-top: 1px solid var(--borde);
+  /* Capa propia: evita que iOS pinte el contenido encima o a través de la barra al desplazar. */
+  -webkit-transform: translateZ(0); transform: translateZ(0);
+  isolation: isolate;
 }
 .barra-inf button {
   flex: 1; min-height: 52px;
