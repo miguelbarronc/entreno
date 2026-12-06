@@ -1,10 +1,11 @@
 # Entreno (app web instalable para iPhone)
 
-Versión 0.4.0.
+Versión 0.5.0.
 - Fase 1: estructura de la app, base de datos local, catálogo, rutinas, respaldo y diagnóstico.
 - Fase 2: registro de la sesión (peso, reps y RIR por serie), temporizador de descanso, «última vez», récords y cierre con notas y molestias. Unidades kg/lb, instalación en Android y resumen para WhatsApp.
 - Fase 3: sugerencias de peso y repeticiones por ejercicio, alerta de estancamiento y sugerencias de la IA por archivo.
 - Apple Salud (0.4.0): sueño, VFC, FC en reposo y peso mediante el atajo «Entreno Salud» (guía en `ENTRENAMIENTO\SALUD\LEEME atajo Entreno Salud.md`). Con sueño < 6 h, VFC 15 % bajo tu promedio de 7 días o FC en reposo +5 lpm, las sugerencias de subir se cambian a mantener.
+- Fase 4 (0.5.0): pantalla Progreso con Historial (cumplimiento semanal contra tu meta, detalle, compartir y borrar sesión), Ejercicios (máximo estimado, peso más alto y volumen por sesión, con tabla), Volumen (series por grupo muscular contra la zona 10-20), Récords y Cuerpo (peso con promedio de 7 días, sueño y VFC).
 
 ## Reglas de progresión (`js/progresion.js`)
 Se calculan al abrir la sesión, con la última vez de cada ejercicio, siempre dentro del rango de la rutina:
@@ -32,6 +33,7 @@ Sustituye a la sugerencia automática en la siguiente sesión de ese ejercicio.
 - `js/sesion.js`: pantalla de la sesión en curso, temporizador (basado en la hora de inicio, sobrevive a que iOS congele la app), pantalla encendida y resumen final.
 - `js/progresion.js`: reglas de progresión, estancamiento e importación de sugerencias de la IA.
 - `js/salud.js`: lee el texto del atajo de Apple Salud y calcula la disposición del día.
+- `js/progreso.js` y `js/graficas.js`: pantalla Progreso y gráficas SVG sin librerías (funcionan sin internet).
 - `js/respaldo.js`: exporta e importa el respaldo `entreno_AAAA-MM-DD.json`.
 - `sw.js`: guarda la app para que funcione sin internet. **Al publicar cambios, sube `VERSION` aquí y en `js/app.js`.**
 
