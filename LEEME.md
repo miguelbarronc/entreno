@@ -1,6 +1,6 @@
 # Entreno (app web instalable para iPhone)
 
-Versión 0.6.0.
+Versión 0.7.0.
 - Fase 1: estructura de la app, base de datos local, catálogo, rutinas, respaldo y diagnóstico.
 - Fase 2: registro de la sesión (peso, reps y RIR por serie), temporizador de descanso, «última vez», récords y cierre con notas y molestias. Unidades kg/lb, instalación en Android y resumen para WhatsApp.
 - Fase 3: sugerencias de peso y repeticiones por ejercicio, alerta de estancamiento y sugerencias de la IA por archivo.
@@ -8,6 +8,10 @@ Versión 0.6.0.
 - Fase 4 (0.5.0): pantalla Progreso con Historial (cumplimiento semanal contra tu meta, detalle, compartir y borrar sesión), Ejercicios (máximo estimado, peso más alto y volumen por sesión, con tabla), Volumen (series por grupo muscular contra la zona 10-20), Récords y Cuerpo (peso con promedio de 7 días, sueño y VFC).
 - 0.5.1: el lector de Salud reconoce cada línea por su forma; el encabezado y las secciones son opcionales.
 - Fase 5 (0.6.0): respaldo completo y restauración segura (ver abajo). Botón **Leer Salud** dentro de la sesión abierta.
+- 0.7.0:
+  - **Catálogo → Sube de:** incremento por ejercicio, editable desde el teléfono. Se guarda en kg (`incremento_kg`); en libras solo hay 2.5, 5 y 10 lb (1.25, 2.5 y 5 kg).
+  - **Sesión → Cambiar por hoy:** sustituye un ejercicio solo en esa sesión (mismo esquema de series y reps). Ofrece primero los del mismo grupo, busca en todo el catálogo o crea uno nuevo (origen `sesion`). La rutina no cambia; el plan de la sesión guarda `sustituye` con el original. Solo se puede antes de registrar series de ese ejercicio.
+  - **Sesión guardada → Respaldar ahora:** exporta el respaldo con la sesión recién cerrada.
 
 ## Respaldo y restauración (`js/respaldo.js`)
 - **Exportar:** Ajustes → Exportar respaldo → Compartir → Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS. En la PC aparece en `H:\Mi unidad\ENTRENAMIENTO\RESPALDOS`.
