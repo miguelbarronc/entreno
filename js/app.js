@@ -7,8 +7,9 @@ import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, ult
 
 import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
 import { importarTextoSalud, disposicion } from './salud.js';
+import { configurarProgreso, pantallaProgreso } from './progreso.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -86,12 +87,12 @@ async function pedirPersistencia() {
 }
 
 // ---------- pantallas ----------
-const PANTALLAS = { inicio, rutinas, catalogo, ajustes };
+const PANTALLAS = { inicio, rutinas, catalogo, ajustes, progreso: () => pantallaProgreso() };
 
 async function ir(ruta) {
   rutaActual = ruta;
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('activo', b.dataset.ruta === ruta));
-  $('#titulo').textContent = { inicio: 'Entreno', rutinas: 'Rutinas', catalogo: 'Catálogo', ajustes: 'Ajustes' }[ruta];
+  $('#titulo').textContent = { inicio: 'Entreno', progreso: 'Progreso', rutinas: 'Rutinas', catalogo: 'Catálogo', ajustes: 'Ajustes' }[ruta];
   vista.onclick = null;
   vista.oninput = null;
   try {
@@ -507,6 +508,7 @@ async function arrancar() {
     await pedirPersistencia();
   }
   configurar({ vista, $, esc, aviso, confirmar, ir });
+  configurarProgreso({ vista, $, esc, aviso, confirmar, ir });
   document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => ir(b.dataset.ruta)));
   await reanudar();
   ir('inicio');
