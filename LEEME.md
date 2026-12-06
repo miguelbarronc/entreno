@@ -1,12 +1,15 @@
 # Entreno (app web instalable para iPhone)
 
-Versión 0.1.0. Corresponde a la fase 1: estructura de la app, base de datos local, catálogo, rutinas, respaldo y diagnóstico.
+Versión 0.2.0.
+- Fase 1: estructura de la app, base de datos local, catálogo, rutinas, respaldo y diagnóstico.
+- Fase 2: registro de la sesión (peso, reps y RIR por serie), temporizador de descanso, «última vez», récords y cierre con notas y molestias.
 
 ## Estructura
 - `index.html`, `css/app.css`: interfaz (pantallas Inicio, Rutinas, Catálogo y Ajustes).
 - `js/db.js`: base local en IndexedDB. Ya tiene todas las tablas del diseño.
 - `js/catalogo.js`: catálogo inicial (45 ejercicios).
 - `js/rutinas.js`: importa rutinas en formato `rutina_v1` (los JSON de `RUTINAS\_por_cargar`).
+- `js/sesion.js`: pantalla de la sesión en curso, temporizador (basado en la hora de inicio, sobrevive a que iOS congele la app), pantalla encendida y resumen final.
 - `js/respaldo.js`: exporta e importa el respaldo `entreno_AAAA-MM-DD.json`.
 - `sw.js`: guarda la app para que funcione sin internet. **Al publicar cambios, sube `VERSION` aquí y en `js/app.js`.**
 
