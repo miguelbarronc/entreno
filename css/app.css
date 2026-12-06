@@ -180,6 +180,15 @@ details > summary { cursor: pointer; padding: 6px 0; color: var(--acento); font-
 body.con-descanso .aviso { bottom: calc(var(--inf) + 180px); }
 body.con-descanso main { padding-bottom: calc(var(--inf) + 200px); }
 
+.unidades { display: inline-flex; border: 1px solid var(--borde); border-radius: 10px; overflow: hidden; flex: none; }
+.unidades button {
+  min-width: 48px; min-height: 36px; padding: 6px 12px; border: 0;
+  background: none; color: var(--tenue); font-size: 15px; font-weight: 600;
+}
+.unidades button.sel { background: var(--acento); color: #111; }
+.unidades.grande { display: flex; }
+.unidades.grande button { flex: 1; min-height: 44px; }
+
 .kpis { display: flex; gap: 8px; margin: 10px 0; }
 .kpis div { flex: 1; background: #11141a; border-radius: 10px; padding: 10px; text-align: center; }
 .kpis b { display: block; font-size: 22px; }
