@@ -142,6 +142,13 @@ details > summary { cursor: pointer; padding: 6px 0; color: var(--acento); font-
 .avance i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .3s; }
 .ej.completo { border-color: rgba(62, 207, 142, .45); }
 .ej .ultima { margin-top: 4px; color: var(--coach); }
+.sug { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #11141a; border-left: 4px solid var(--tenue); font-size: 15px; }
+.sug.subir { border-left-color: var(--ok); }
+.sug.reps { border-left-color: var(--coach); }
+.sug.mantener { border-left-color: var(--alerta); }
+.sug.bajar { border-left-color: var(--error); }
+.sug.ia { border-left-color: var(--ia); }
+.sug-motivo { color: var(--tenue); font-size: 13px; margin-top: 2px; }
 .serie { border-top: 1px solid var(--borde); padding: 10px 0 6px; margin-top: 8px; }
 .serie.hecha { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0 2px; color: var(--ok); }
 .serie.hecha b { color: var(--texto); }
