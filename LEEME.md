@@ -1,8 +1,27 @@
 # Entreno (app web instalable para iPhone)
 
-Versión 0.2.0.
+Versión 0.3.0.
 - Fase 1: estructura de la app, base de datos local, catálogo, rutinas, respaldo y diagnóstico.
-- Fase 2: registro de la sesión (peso, reps y RIR por serie), temporizador de descanso, «última vez», récords y cierre con notas y molestias.
+- Fase 2: registro de la sesión (peso, reps y RIR por serie), temporizador de descanso, «última vez», récords y cierre con notas y molestias. Unidades kg/lb, instalación en Android y resumen para WhatsApp.
+- Fase 3: sugerencias de peso y repeticiones por ejercicio, alerta de estancamiento y sugerencias de la IA por archivo.
+
+## Reglas de progresión (`js/progresion.js`)
+Se calculan al abrir la sesión, con la última vez de cada ejercicio, siempre dentro del rango de la rutina:
+1. **Sube** el incremento del ejercicio (kg del catálogo; en lb, 5 lb o 2.5 lb) y vuelve al mínimo del rango si completaste el máximo en todas las series con RIR ≥ 1 (regla del coach), o si todas quedaron con RIR ≥ 3.
+2. **+1 rep por serie** con el mismo peso si todavía no llegas al máximo.
+3. **Mantén** el peso si 2 o más series quedaron al fallo (RIR 0) o bajo el mínimo.
+4. **Baja 5 %** si eso pasó 2 sesiones seguidas.
+5. **Pirámides** (ej. prensa 20-15-15-12-10): cada serie conserva su peso y sube cuando cumples todas.
+6. **Estancamiento**: aviso si en 3 sesiones no superas tu mejor máximo estimado ni tu mejor volumen.
+Cada sugerencia queda registrada como aceptada, modificada u omitida.
+
+## Sugerencias de la IA
+Archivo `ENTRENAMIENTO\SUGERENCIAS\sugerencias_AAAA-MM-DD.json`, se carga en Rutinas → Sugerencias de la IA:
+```json
+{ "formato": "sugerencias_v1", "generado": "2026-12-10", "unidad": "lb",
+  "sugerencias": [ { "ejercicio": "Press militar con mancuernas sentado", "peso": 50, "reps": [10, 10, 9, 9], "motivo": "..." } ] }
+```
+Sustituye a la sugerencia automática en la siguiente sesión de ese ejercicio.
 
 ## Estructura
 - `index.html`, `css/app.css`: interfaz (pantallas Inicio, Rutinas, Catálogo y Ajustes).
@@ -10,6 +29,7 @@ Versión 0.2.0.
 - `js/catalogo.js`: catálogo inicial (45 ejercicios).
 - `js/rutinas.js`: importa rutinas en formato `rutina_v1` (los JSON de `RUTINAS\_por_cargar`).
 - `js/sesion.js`: pantalla de la sesión en curso, temporizador (basado en la hora de inicio, sobrevive a que iOS congele la app), pantalla encendida y resumen final.
+- `js/progresion.js`: reglas de progresión, estancamiento e importación de sugerencias de la IA.
 - `js/respaldo.js`: exporta e importa el respaldo `entreno_AAAA-MM-DD.json`.
 - `sw.js`: guarda la app para que funcione sin internet. **Al publicar cambios, sube `VERSION` aquí y en `js/app.js`.**
 
