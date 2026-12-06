@@ -110,6 +110,19 @@ label { display: block; margin: 8px 0 4px; font-size: 14px; color: var(--tenue);
 .lista li:first-child { border-top: 0; }
 .ej-nombre { font-weight: 600; }
 .ej-detalle { color: var(--tenue); font-size: 14px; }
+/* Catálogo: selector «Sube de» a la derecha de cada ejercicio */
+.ej-fila { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ej-fila > div { flex: 1; min-width: 0; }
+.inc-ej { flex: none; margin: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 12px; }
+.inc-ej select { width: auto; min-height: 40px; padding: 6px 8px; font-size: 15px; }
+/* Sesión: cambiar un ejercicio solo por hoy */
+.cambio { margin-top: 10px; padding: 10px; border: 1px solid var(--borde); border-radius: 10px; background: #11141a; }
+.cambio-lista { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; max-height: 300px; overflow: auto; }
+.cambio-lista button {
+  text-align: left; min-height: 44px; padding: 8px 10px; font-size: 15px;
+  background: #2a2f3a; color: var(--texto); border: 0; border-radius: 8px;
+}
+.cambio-lista button small { display: block; color: var(--tenue); font-size: 12px; }
 .calent { opacity: .7; }
 .calent .ej-nombre::after { content: " · calentamiento"; font-weight: 400; color: var(--alerta); font-size: 13px; }
 .biserie { border-left: 3px solid var(--ia); padding-left: 8px !important; }
