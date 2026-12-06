@@ -3,8 +3,9 @@ import { abrir, todos, guardar, contar, leerConfig, escribirConfig, normalizar, 
 import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } from './respaldo.js';
+import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar } from './sesion.js';
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.2.0';
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const vista = $('#vista');
@@ -74,6 +75,8 @@ async function ir(ruta) {
   rutaActual = ruta;
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('activo', b.dataset.ruta === ruta));
   $('#titulo').textContent = { inicio: 'Entreno', rutinas: 'Rutinas', catalogo: 'Catálogo', ajustes: 'Ajustes' }[ruta];
+  vista.onclick = null;
+  vista.oninput = null;
   try {
     await PANTALLAS[ruta]();
   } catch (e) {
@@ -104,6 +107,10 @@ function pantallaInstalar() {
 }
 
 async function inicio() {
+  // Con una sesión abierta, Inicio es la pantalla de registro.
+  const enCurso = await sesionEnCurso();
+  if (enCurso) return pantallaSesion(enCurso);
+
   const [rutina, alm, ultimoResp, posicion, nRutinas] = await Promise.all([
     rutinaActiva(), estadoAlmacenamiento(), leerConfig('ultimo_respaldo_at'),
     leerConfig('posicion_siguiente', 1), contar('rutinas'),
@@ -129,7 +136,7 @@ async function inicio() {
         <button class="btn sec peq" id="ant">◀ Anterior</button>
         <button class="btn sec peq" id="sig">Siguiente ▶</button>
       </div>
-      <button class="btn ancho" style="margin-top:10px" disabled>Iniciar sesión (fase 2)</button>
+      <button class="btn ancho" style="margin-top:10px" id="iniciar">Iniciar sesión</button>
     </div>`;
   }
 
@@ -158,6 +165,12 @@ async function inicio() {
     const total = rutina.secuencia.length;
     $('#ant').onclick = async () => { await escribirConfig('posicion_siguiente', ((posicion - 2 + total) % total) + 1); inicio(); };
     $('#sig').onclick = async () => { await escribirConfig('posicion_siguiente', (posicion % total) + 1); inicio(); };
+    $('#iniciar').onclick = async () => {
+      const pos = Math.min(Math.max(1, posicion), total);
+      const s = await iniciarSesion(rutina, pos);
+      await pantallaSesion(s);
+      window.scrollTo(0, 0);
+    };
   }
 }
 
@@ -340,7 +353,9 @@ async function arrancar() {
     await escribirConfig('version_esquema', 1);
     await pedirPersistencia();
   }
+  configurar({ vista, $, esc, aviso, confirmar, ir });
   document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => ir(b.dataset.ruta)));
+  await reanudar();
   ir('inicio');
 }
 

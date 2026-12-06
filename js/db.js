@@ -76,6 +76,11 @@ export async function porIndice(tabla, indice, valor) {
   return aPromesa(db.transaction(tabla).objectStore(tabla).index(indice).get(valor));
 }
 
+export async function todosPorIndice(tabla, indice, valor) {
+  const db = await abrir();
+  return aPromesa(db.transaction(tabla).objectStore(tabla).index(indice).getAll(valor));
+}
+
 // Ejecuta varias operaciones en una sola transacción: si una falla, no se guarda ninguna.
 export async function transaccion(tablas, fn) {
   const db = await abrir();
@@ -85,6 +90,8 @@ export async function transaccion(tablas, fn) {
     get: (t, k) => aPromesa(tx.objectStore(t).get(k)),
     getAll: (t) => aPromesa(tx.objectStore(t).getAll()),
     clear: (t) => aPromesa(tx.objectStore(t).clear()),
+    del: (t, k) => aPromesa(tx.objectStore(t).delete(k)),
+    getAllIdx: (t, i, v) => aPromesa(tx.objectStore(t).index(i).getAll(v)),
     porIndice: (t, i, v) => aPromesa(tx.objectStore(t).index(i).get(v)),
   };
   const fin = finTx(tx);
