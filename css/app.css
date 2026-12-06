@@ -203,6 +203,57 @@ body.con-descanso main { padding-bottom: calc(var(--inf) + 200px); }
 textarea { resize: vertical; }
 input[type=range] { padding: 0; min-height: 32px; accent-color: var(--acento); }
 
+/* ---------- progreso (fase 4) ---------- */
+.barra-inf button { font-size: 11px; }
+.segmentos { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 12px; padding-bottom: 2px; }
+.segmentos button {
+  flex: none; min-height: 36px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--borde);
+  background: none; color: var(--tenue); font-size: 14px; font-weight: 600;
+}
+.segmentos button.sel { background: var(--acento); color: #111; border-color: var(--acento); }
+.ses-item { cursor: pointer; }
+.kpis b { font-variant-numeric: normal; }
+.g-leyenda { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--tenue); margin: 4px 0 2px; }
+.g-leyenda i, .g-tip i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+.g-caja { position: relative; touch-action: pan-y; }
+.g-caja svg { display: block; overflow: visible; }
+.g-tick { fill: #9aa1b2; font-size: 11px; font-variant-numeric: tabular-nums; }
+.g-etq { fill: var(--texto); font-size: 12px; font-weight: 600; }
+.g-unidad { margin: 0; font-size: 11px; color: var(--tenue); text-align: right; }
+.g-tip {
+  position: absolute; top: 0; pointer-events: none; z-index: 2;
+  background: #2a2f3a; border: 1px solid rgba(255, 255, 255, .1); border-radius: 8px;
+  padding: 6px 9px; font-size: 13px; white-space: nowrap; box-shadow: 0 4px 12px rgba(0, 0, 0, .4);
+}
+.g-tip-f { color: var(--tenue); font-size: 12px; }
+.b-lista { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
+.b-fila { display: grid; grid-template-columns: 96px 1fr 72px; gap: 8px; align-items: center; font-size: 13px; }
+.b-cab { font-size: 11px; color: var(--tenue); }
+.b-nom { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-pista { position: relative; height: 16px; }
+.b-cab .b-pista { height: 14px; }
+.b-banda { position: absolute; top: 0; bottom: 0; background: rgba(62, 207, 142, .10); border-left: 1px solid rgba(62, 207, 142, .35); border-right: 1px solid rgba(62, 207, 142, .35); }
+.b-banda span { position: absolute; left: 4px; top: -1px; white-space: nowrap; }
+.b-barra { position: absolute; left: 0; top: 3px; bottom: 3px; background: #338ced; border-radius: 0 4px 4px 0; }
+.b-val { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.b-est { font-size: 11px; margin-left: 2px; }
+.b-est.bajo { color: var(--alerta); }
+.b-est.alto { color: var(--error); }
+.b-est.ok { color: var(--ok); }
+.c-graf { position: relative; display: flex; align-items: flex-end; gap: 6px; margin: 16px 0 4px; }
+.c-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
+.c-barra { width: 100%; max-width: 22px; background: #338ced; border-radius: 4px 4px 0 0; min-height: 0; display: flex; justify-content: center; }
+.c-v { font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.c-v.dentro { color: #fff; margin: 3px 0 0; }
+.c-x { font-size: 10px; color: var(--tenue); white-space: nowrap; height: 20px; line-height: 20px; }
+.c-meta { position: absolute; left: 0; right: 0; border-top: 1px solid var(--ok); z-index: 1; pointer-events: none; }
+.c-meta span { position: absolute; right: 0; top: -16px; font-size: 11px; color: var(--ok); }
+.tabla { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.tabla th, .tabla td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--borde); font-variant-numeric: tabular-nums; vertical-align: top; }
+.tabla th { color: var(--tenue); font-weight: 600; }
+.rec { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--tenue); }
+.rec b { color: var(--texto); }
+
 pre.resumen {
   white-space: pre-wrap; word-break: break-word; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: #11141a; padding: 12px; border-radius: 10px; max-height: 50vh; overflow: auto;
