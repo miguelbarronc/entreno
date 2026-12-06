@@ -96,12 +96,7 @@ async function cargar(sesion) {
   const bloques = [];
   const iaPend = await sugerenciasIAPendientes();
   // Disposición del día (Apple Salud): se toma una vez al abrir la sesión.
-  if (sesion.disposicion === undefined) {
-    try {
-      const d = await disposicion();
-      sesion.disposicion = d.sinDatos ? null : { alertas: d.alertas, frenar: d.frenar, sueno: d.sueno, vfc: d.vfc, fc: d.fc };
-    } catch (_) { sesion.disposicion = null; }
-  }
+  if (sesion.disposicion === undefined) sesion.disposicion = await disposicionDeHoy();
   const opc = sesion.disposicion?.frenar ? { frenar: true, motivoFreno: sesion.disposicion.alertas.join(' y ') } : {};
   sesion.sugerencias = sesion.sugerencias || {};
   for (const [i, e] of sesion.plan.entries()) {
@@ -151,6 +146,9 @@ export async function pantallaSesion(sesion) {
       <div class="avance"><i id="avance-barra"></i></div>
       <p class="tenue" id="avance-texto"></p>
       ${sesion.disposicion?.frenar ? `<div class="sug mantener">🛌 Recuperación baja: ${esc(sesion.disposicion.alertas.join(', '))}. Hoy no se sugiere subir peso.</div>` : ''}
+      <div class="fila entre" style="margin-top:8px"><span class="tenue" id="salud-ses">${esc(textoSalud(sesion.disposicion))}</span>
+        <button class="btn sec peq" id="leer-salud">Leer Salud</button></div>
+      ${ctx.htmlPegarSalud || ''}
     </div>
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
     <div class="tarjeta">
@@ -164,8 +162,44 @@ export async function pantallaSesion(sesion) {
   vista.oninput = alEscribir;
   ctx.$('#terminar').onclick = pantallaTerminar;
   ctx.$('#descartar').onclick = descartar;
+  ctx.conectarSalud?.(alLeerSalud);
   mantenerPantalla();
   arrancarReloj();
+}
+
+// ---------- Apple Salud dentro de la sesión ----------
+const textoSalud = (d) => (d
+  ? `Salud de hoy: ${d.sueno ?? '—'} h sueño · VFC ${d.vfc ?? '—'} · FC ${d.fc ?? '—'}`
+  : 'Sin datos de Salud de hoy.');
+
+async function disposicionDeHoy() {
+  try {
+    const d = await disposicion();
+    return d.sinDatos ? null : { alertas: d.alertas, frenar: d.frenar, sueno: d.sueno, vfc: d.vfc, fc: d.fc };
+  } catch (_) { return null; }
+}
+
+// Se leyó Salud con la sesión ya abierta: actualiza la disposición y, si cambió entre «normal» y
+// «recuperación baja», recalcula la sugerencia de los ejercicios que todavía no empiezas.
+async function alLeerSalud() {
+  const s = S?.sesion;
+  if (!s) return;
+  const antes = !!s.disposicion?.frenar;
+  s.disposicion = await disposicionDeHoy();
+  if (!!s.disposicion?.frenar !== antes) {
+    for (const [i, b] of S.bloques.entries()) {
+      if (b.sg?.origen === 'IA' || b.filas.some((f) => f.hecha)) continue;
+      delete s.sugerencias[i];
+    }
+  }
+  await persistir(s);
+  await pantallaSesion(s);
+}
+
+// Tras restaurar un respaldo: suelta lo que hubiera en memoria y retoma la sesión abierta del respaldo, si la hay.
+export async function reiniciarEstado() {
+  cerrar();
+  await reanudar();
 }
 
 const botonesUnidad = () => UNIDADES.map((x) => `<button data-u="${x}" class="${S.sesion.unidad === x ? 'sel' : ''}">${x}</button>`).join('');

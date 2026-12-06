@@ -1,20 +1,42 @@
-// Respaldo completo en JSON: exportar con el menú Compartir de iOS e importar desde Archivos.
+// Respaldo completo en JSON: exportar con el menú Compartir del teléfono e importar desde Archivos.
+// Fase 5: el respaldo lleva conteos y huella (SHA-256) para detectar archivos incompletos,
+// y antes de restaurar se guarda una copia de seguridad en el propio teléfono para poder deshacer.
 import { TABLAS, todos, transaccion, escribirConfig } from './db.js';
 
 export const FORMATO_RESPALDO = 'respaldo_entreno_v1';
 
-const hoy = () => {
+const p2 = (n) => String(n).padStart(2, '0');
+const sello = () => {
   const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`;
 };
 
-export async function armarRespaldo(version) {
+async function huella(texto) {
+  if (!globalThis.crypto?.subtle) return null; // solo existe en https o localhost
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const contarFilas = (tablas) => Object.fromEntries(Object.keys(TABLAS).map((t) => [t, (tablas[t] || []).length]));
+
+async function leerTablas() {
   const tablas = {};
   for (const t of Object.keys(TABLAS)) tablas[t] = await todos(t);
-  const datos = { formato: FORMATO_RESPALDO, version_app: version, exportado_at: new Date().toISOString(), tablas };
-  const nombre = `entreno_${hoy()}.json`;
-  return new File([JSON.stringify(datos, null, 1)], nombre, { type: 'application/json' });
+  return tablas;
+}
+
+async function armarDatos(version) {
+  const tablas = await leerTablas();
+  return {
+    formato: FORMATO_RESPALDO, version_app: version, exportado_at: new Date().toISOString(),
+    conteo: contarFilas(tablas), sha256: await huella(JSON.stringify(tablas)), tablas,
+  };
+}
+
+export async function armarRespaldo(version) {
+  const datos = await armarDatos(version);
+  // La hora en el nombre evita copias «(1)» en Drive cuando respaldas dos veces el mismo día.
+  return new File([JSON.stringify(datos, null, 1)], `entreno_${sello()}.json`, { type: 'application/json' });
 }
 
 // Debe llamarse directo desde el toque del botón: iOS exige que Compartir venga de un gesto del usuario.
@@ -39,19 +61,103 @@ export async function compartirRespaldo(archivo) {
   return true;
 }
 
-export function leerRespaldo(texto) {
-  const d = JSON.parse(texto);
-  if (d.formato !== FORMATO_RESPALDO || !d.tablas) throw new Error('El archivo no es un respaldo de Entreno.');
-  const resumen = Object.fromEntries(Object.keys(TABLAS).map((t) => [t, (d.tablas[t] || []).length]));
-  return { datos: d, resumen };
+// Revisa el archivo ANTES de tocar la base: formato, tablas, conteos y huella.
+export async function leerRespaldo(texto) {
+  let d;
+  try { d = JSON.parse(texto); } catch (_) {
+    throw new Error('El archivo está incompleto o dañado (no se pudo leer). Vuelve a descargarlo de Drive.');
+  }
+  if (!d || d.formato !== FORMATO_RESPALDO || !d.tablas || typeof d.tablas !== 'object') throw new Error('El archivo no es un respaldo de Entreno.');
+  for (const t of Object.keys(TABLAS)) {
+    const filas = d.tablas[t];
+    if (filas === undefined) continue; // respaldo de una versión anterior, sin esa tabla
+    if (!Array.isArray(filas) || filas.some((f) => !f || typeof f !== 'object')) throw new Error(`El respaldo está dañado (tabla ${t}).`);
+  }
+  const resumen = contarFilas(d.tablas);
+  if (d.conteo) {
+    const mal = Object.keys(resumen).filter((t) => d.conteo[t] !== undefined && d.conteo[t] !== resumen[t]);
+    if (mal.length) throw new Error(`El respaldo está incompleto (no coinciden: ${mal.join(', ')}).`);
+  }
+  if (d.sha256) {
+    const h = await huella(JSON.stringify(d.tablas));
+    if (h && h !== d.sha256) throw new Error('El respaldo fue modificado o está dañado (la huella no coincide).');
+  }
+  const completadas = (d.tablas.sesiones || []).filter((s) => s.estado === 'completada');
+  const fechas = completadas.map((s) => s.fecha).filter(Boolean).sort();
+  return { datos: d, resumen, verificado: !!d.sha256, primera: fechas[0] || null, ultima: fechas.at(-1) || null, completadas: completadas.length };
 }
 
-export async function restaurarRespaldo(d) {
+// Lo que hay ahora en el teléfono, para comparar antes de reemplazarlo.
+export async function estadoLocal(exportadoAt) {
+  const ses = (await todos('sesiones')).filter((s) => s.estado === 'completada');
+  const corte = String(exportadoAt || '');
+  return {
+    sesiones: ses.length,
+    // Sesiones terminadas después de que se hizo el respaldo: se perderían al restaurar.
+    posteriores: ses.filter((s) => String(s.fin_at || s.inicio_at || '') > corte).length,
+  };
+}
+
+async function escribirTablas(tablas) {
   const nombres = Object.keys(TABLAS);
   await transaccion(nombres, async (tx) => {
     for (const t of nombres) {
       await tx.clear(t);
-      for (const fila of d.tablas[t] || []) await tx.put(t, fila);
+      for (const fila of tablas[t] || []) await tx.put(t, fila);
     }
   });
+}
+
+export async function restaurarRespaldo(d, version = '') {
+  await guardarCopiaPrevia(version); // si falla, no se restaura: nunca se borra sin tener cómo volver
+  await escribirTablas(d.tablas);
+  // Lo restaurado ya está en ese archivo: el aviso de «sesiones sin respaldar» parte de su fecha.
+  if (d.exportado_at) await escribirConfig('ultimo_respaldo_at', d.exportado_at);
+  await escribirConfig('ultima_restauracion_at', new Date().toISOString());
+}
+
+// ---------- copia de seguridad previa a restaurar ----------
+// Vive en una base aparte para que restaurar (que vacía todas las tablas) no la borre.
+const DB_COPIA = 'entreno_seguridad';
+
+function abrirCopia() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_COPIA, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('copias');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+
+async function operarCopia(modo, fn) {
+  const db = await abrirCopia();
+  try {
+    return await new Promise((res, rej) => {
+      const tx = db.transaction('copias', modo);
+      const r = fn(tx.objectStore('copias'));
+      tx.oncomplete = () => res(r?.result);
+      tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error);
+    });
+  } finally { db.close(); }
+}
+
+async function guardarCopiaPrevia(version) {
+  const datos = await armarDatos(version);
+  await operarCopia('readwrite', (t) => t.put(datos, 'previa'));
+}
+
+export async function copiaPrevia() {
+  try {
+    const d = await operarCopia('readonly', (t) => t.get('previa'));
+    return d ? { guardada_at: d.exportado_at, resumen: contarFilas(d.tablas) } : null;
+  } catch (_) { return null; }
+}
+
+// Vuelve al estado que había justo antes de la última restauración.
+export async function deshacerRestauracion() {
+  const d = await operarCopia('readonly', (t) => t.get('previa'));
+  if (!d) throw new Error('No hay una copia previa guardada.');
+  await escribirTablas(d.tablas);
+  await operarCopia('readwrite', (t) => t.delete('previa'));
 }

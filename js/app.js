@@ -2,14 +2,14 @@
 import { abrir, todos, guardar, contar, leerConfig, escribirConfig, normalizar, registrarError, porIndice } from './db.js';
 import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
-import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } from './respaldo.js';
-import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
+import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo, estadoLocal, copiaPrevia, deshacerRestauracion } from './respaldo.js';
+import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, reiniciarEstado, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
 
 import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
-import { importarTextoSalud, disposicion } from './salud.js';
+import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -196,8 +196,11 @@ async function inicio() {
   const htmlSalud = tarjetaSalud(disp);
 
   const dias = diasDesde(ultimoResp);
-  const claseResp = dias === null || dias >= 7 ? (dias === null ? 'alerta' : 'error') : 'ok';
-  const textoResp = dias === null ? 'Nunca has respaldado.' : dias === 0 ? 'Último respaldo: hoy.' : `Último respaldo: hace ${dias} día${dias === 1 ? '' : 's'}.`;
+  // Sesiones terminadas que todavía no están en ningún respaldo: es lo que se perdería si falla el teléfono.
+  const sinResp = (await estadoLocal(ultimoResp)).posteriores;
+  const claseResp = dias === null ? (sinResp ? 'error' : 'alerta') : dias >= 7 && sinResp ? 'error' : sinResp >= 3 ? 'alerta' : 'ok';
+  const textoResp = (dias === null ? 'Nunca has respaldado.' : dias === 0 ? 'Último respaldo: hoy.' : `Último respaldo: hace ${dias} día${dias === 1 ? '' : 's'}.`)
+    + (sinResp ? ` ${sinResp} sesi${sinResp === 1 ? 'ón' : 'ones'} sin respaldar.` : '');
 
   vista.innerHTML = `${htmlSesion}${htmlSalud}${htmlUlt}
     <div class="tarjeta"><h2>Estado</h2>
@@ -249,18 +252,21 @@ function tarjetaSalud(d) {
     ${datos}
     <p class="tenue">${leida}</p>
     <button class="btn sec peq" id="leer-salud">Leer Salud</button>
-    <div id="pegar-salud" class="oculto">
+    ${HTML_PEGAR_SALUD}</div>`;
+}
+
+// Cuadro para pegar a mano cuando no se pudo leer el portapapeles. Lo usan Inicio y la sesión abierta.
+const HTML_PEGAR_SALUD = `<div id="pegar-salud" class="oculto">
       <label for="txt-salud">Pega aquí lo que copió el atajo</label>
       <textarea id="txt-salud" rows="3"></textarea>
       <button class="btn peq" id="guardar-salud" style="margin-top:6px">Guardar</button>
-    </div></div>`;
-}
+    </div>`;
 
 function conectarSalud(recargar) {
   const procesar = async (texto) => {
     try {
       const r = await importarTextoSalud(texto);
-      aviso(`Salud: ${r.dias} días leídos${r.malas ? `, ${r.malas} líneas ignoradas` : ''}.`);
+      aviso(`Salud: ${r.dias === 1 ? '1 día leído' : `${r.dias} días leídos`}${r.malas ? `, ${r.malas} líneas ignoradas` : ''}.`);
       recargar();
     } catch (e) {
       aviso(e.message, 'error');
@@ -270,10 +276,10 @@ function conectarSalud(recargar) {
   $('#leer-salud')?.addEventListener('click', async () => {
     let texto = '';
     try { texto = await navigator.clipboard.readText(); } catch (_) { /* sin permiso: se pega a mano */ }
-    if (/^ENTRENO_SALUD/i.test(texto.trim())) return procesar(texto);
+    if (pareceSalud(texto)) return procesar(texto);
     $('#pegar-salud').classList.remove('oculto');
     $('#txt-salud').focus();
-    aviso('No encontré los datos en el portapapeles. Corre el atajo o pega el texto aquí.', 'error');
+    aviso('No encontré los datos. Corre el atajo «Entreno salud» y, al tocar Leer Salud, toca el globito Pegar. También puedes pegarlos aquí.', 'error');
   });
   $('#guardar-salud')?.addEventListener('click', () => procesar($('#txt-salud').value));
 }
@@ -405,7 +411,8 @@ async function catalogo() {
 }
 
 async function ajustes() {
-  const [alm, errores, ultimoResp, unidad] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg')]);
+  const [alm, errores, ultimoResp, unidad, previa] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg'), copiaPrevia()]);
+  const sinResp = (await estadoLocal(ultimoResp)).posteriores;
   // El archivo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
   let respaldo = await armarRespaldo(VERSION);
   const textoErrores = errores.slice().reverse().map((e) => `${e.fecha_hora} [${e.pantalla}] ${e.mensaje}${e.detalle ? `\n  ${e.detalle.split('\n').slice(0, 3).join('\n  ')}` : ''}`).join('\n');
@@ -419,16 +426,23 @@ async function ajustes() {
       </div>
     </div>
     <div class="tarjeta"><h2>Apple Salud</h2>
-      <p class="tenue">Lo normal es tocar <b>Leer Salud</b> en Inicio después de correr el atajo. Aquí puedes cargar un archivo
-      <b>salud_AAAA-MM-DD.txt</b> que el atajo guardó en Drive → ENTRENAMIENTO → SALUD.</p>
+      <p class="tenue">Lo normal es correr el atajo y tocar <b>Leer Salud</b> en Inicio (o dentro de la sesión). Aquí puedes cargar un archivo
+      <b>salud_AAAA-MM-DD</b> de los que el atajo guarda en Archivos → iCloud Drive → Shortcuts.</p>
       <input type="file" id="archivo-salud" accept=".txt,text/plain">
     </div>
     <div class="tarjeta"><h2>Respaldo</h2>
-      <p class="tenue">${ultimoResp ? `Último: ${new Date(ultimoResp).toLocaleString('es-MX')}` : 'Nunca has respaldado.'}</p>
-      <p class="tenue">En Compartir elige <b>Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b>.</p>
+      <p class="tenue">${ultimoResp ? `Último: ${new Date(ultimoResp).toLocaleString('es-MX')}` : 'Nunca has respaldado.'}${sinResp ? ` <b>${sinResp} sesi${sinResp === 1 ? 'ón' : 'ones'} sin respaldar.</b>` : ''}</p>
+      <p class="tenue">Incluye todo: sesiones, series, rutinas, catálogo, Salud, sugerencias y ajustes. En Compartir elige
+      <b>Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b>.</p>
       <button class="btn ancho" id="exportar">Exportar respaldo (${(respaldo.size / 1024).toFixed(0)} KB)</button>
+      <h3>Restaurar</h3>
+      <p class="tenue">Para un teléfono nuevo o si se perdieron los datos. Elige el archivo <b>entreno_AAAA-MM-DD_HHMM.json</b> más reciente
+      de Archivos → Google Drive → ENTRENAMIENTO → RESPALDOS. Reemplaza todo lo que hay en este teléfono.</p>
       <label for="archivo-resp">Restaurar desde un respaldo</label>
       <input type="file" id="archivo-resp" accept="application/json,.json">
+      ${previa ? `<p class="tenue" style="margin-top:12px">Antes de la última restauración se guardó una copia de lo que tenías
+        (${esc(new Date(previa.guardada_at).toLocaleString('es-MX'))}: ${previa.resumen.sesiones} sesiones, ${previa.resumen.series} series).</p>
+        <button class="btn sec peq" id="deshacer-rest">Deshacer la restauración</button>` : ''}
     </div>
     <div class="tarjeta"><h2>Almacenamiento</h2>
       <p>${alm.persistente ? '✅ Persistente: iOS no borrará los datos.' : '⚠️ Sin almacenamiento persistente.'}</p>
@@ -446,7 +460,7 @@ async function ajustes() {
       const a = await leerArchivo(ev.target);
       if (!a) return;
       const r = await importarTextoSalud(a.texto);
-      aviso(`Salud: ${r.dias} días leídos${r.malas ? `, ${r.malas} líneas ignoradas` : ''}.`);
+      aviso(`Salud: ${r.dias === 1 ? '1 día leído' : `${r.dias} días leídos`}${r.malas ? `, ${r.malas} líneas ignoradas` : ''}.`);
     } catch (e) {
       aviso(e.message, 'error');
       registrarError('salud', e.message, e.stack);
@@ -473,17 +487,38 @@ async function ajustes() {
     try {
       const a = await leerArchivo(ev.target);
       if (!a) return;
-      const { datos, resumen } = leerRespaldo(a.texto);
+      // Primero se revisa el archivo completo; la base no se toca hasta que confirmes.
+      const { datos, resumen, verificado, ultima } = await leerRespaldo(a.texto);
+      const local = await estadoLocal(datos.exportado_at);
       const fecha = new Date(datos.exportado_at).toLocaleString('es-MX');
-      const ok = await confirmar(`Respaldo del ${fecha}: ${resumen.sesiones} sesiones, ${resumen.series} series, ${resumen.rutinas} rutinas. Se reemplazará TODO lo que hay en el iPhone. ¿Restaurar?`, 'Restaurar');
-      if (ok) { await restaurarRespaldo(datos); aviso('Respaldo restaurado.'); ajustes(); }
-      else ev.target.value = '';
+      const perder = local.posteriores
+        ? ` ATENCIÓN: en este teléfono hay ${local.posteriores} sesi${local.posteriores === 1 ? 'ón más reciente' : 'ones más recientes'} que el respaldo y se quitará${local.posteriores === 1 ? '' : 'n'}.`
+        : '';
+      const ok = await confirmar(`Respaldo del ${fecha}${verificado ? ' (verificado)' : ''}: ${resumen.sesiones} sesiones${ultima ? ` (la última, del ${ultima})` : ''}, ${resumen.series} series, ${resumen.rutinas} rutinas, ${resumen.salud} registros de Salud. Se reemplazará TODO lo que hay en este teléfono (${local.sesiones} sesiones).${perder} ¿Restaurar?`, 'Restaurar');
+      if (ok) {
+        await restaurarRespaldo(datos, VERSION);
+        await reiniciarEstado();
+        aviso('Respaldo restaurado. Si te equivocaste, aquí mismo puedes deshacerlo.');
+        ajustes();
+      } else ev.target.value = '';
     } catch (e) {
       aviso(`No se pudo restaurar: ${e.message}`, 'error');
       registrarError('ajustes', e.message, e.stack);
       ev.target.value = '';
     }
   };
+  $('#deshacer-rest')?.addEventListener('click', async () => {
+    if (!(await confirmar('Se quitará lo restaurado y volverá lo que tenías antes de restaurar. ¿Deshacer?', 'Deshacer'))) return;
+    try {
+      await deshacerRestauracion();
+      await reiniciarEstado();
+      aviso('Listo: volvió lo que tenías antes de restaurar.');
+      ajustes();
+    } catch (e) {
+      aviso(`No se pudo deshacer: ${e.message}`, 'error');
+      registrarError('ajustes', e.message, e.stack);
+    }
+  });
   $('#persistir')?.addEventListener('click', async () => { await pedirPersistencia(); ajustes(); });
   $('#copiar-err')?.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(textoErrores); aviso('Copiado.'); } catch (_) { aviso('No se pudo copiar.', 'error'); }
@@ -507,7 +542,7 @@ async function arrancar() {
     await escribirConfig('version_esquema', 1);
     await pedirPersistencia();
   }
-  configurar({ vista, $, esc, aviso, confirmar, ir });
+  configurar({ vista, $, esc, aviso, confirmar, ir, conectarSalud, htmlPegarSalud: HTML_PEGAR_SALUD });
   configurarProgreso({ vista, $, esc, aviso, confirmar, ir });
   document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => ir(b.dataset.ruta)));
   await reanudar();

@@ -24,9 +24,17 @@ const diaLocal = (d) => {
 export const hoyLocal = () => diaLocal(new Date());
 const num = (v) => Number(String(v ?? '').trim().replace(/\s/g, '').replace(',', '.'));
 
+// Solo acepta fechas ISO 8601 con hora (2026-12-05T23:40:00-06:00); un número suelto no es fecha.
 function fecha(txt) {
-  const d = new Date(String(txt).trim());
+  const t = String(txt ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(t)) return null;
+  const d = new Date(t.replace(' ', 'T'));
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+// ¿El texto parece venir del atajo? Basta una línea que empiece con fecha ISO y lleve «;».
+export function pareceSalud(texto) {
+  return /^ENTRENO_SALUD/im.test(String(texto || '')) || /^\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}[^;\n]*;/m.test(String(texto || ''));
 }
 
 // Etapas que NO cuentan como dormido (en español o inglés, según el idioma del iPhone).
@@ -34,29 +42,42 @@ const NO_DORMIDO = /cama|bed|despiert|awake/i;
 
 export function parsearSalud(texto) {
   const lineas = String(texto || '').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
-  if (!lineas.length || !/^ENTRENO_SALUD/i.test(lineas[0])) {
-    throw new Error('El texto no viene del atajo «Entreno Salud» (falta la línea ENTRENO_SALUD).');
+  if (!pareceSalud(texto)) {
+    throw new Error('El texto no viene del atajo «Entreno Salud»: no encontré líneas con fecha y «;».');
   }
   const sueno = new Map(), vfc = new Map(), fc = new Map(), peso = new Map();
   const agregar = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
   let seccion = '', malas = 0, leidas = 0;
+  const ETIQUETA = { sueno: 'sueno', 'sueño': 'sueno', vfc: 'vfc', fc: 'fc_reposo', fc_reposo: 'fc_reposo', fcreposo: 'fc_reposo', peso: 'peso' };
 
-  for (const l of lineas.slice(1)) {
-    const s = l.match(/^\[(\w+)\]$/);
-    if (s) { seccion = s[1].toLowerCase(); continue; }
-    const c = l.split(';');
-    if (seccion === 'sueno') {
-      const ini = fecha(c[0]), fin = fecha(c[1]);
-      if (!ini || !fin || fin <= ini) { malas++; continue; }
+  // El encabezado y las secciones [sueno], [vfc]… son opcionales: cada línea se reconoce por su forma.
+  //   fecha;fecha;etapa → sueño · fecha;valor;kg|lb → peso · fecha;valor → VFC
+  //   Para FC en reposo hace falta la sección [fc_reposo] o empezar la línea con «fc;».
+  for (const l of lineas) {
+    if (/^ENTRENO_SALUD/i.test(l)) continue;
+    const s = l.match(/^\[([\wñ]+)\]$/i);
+    if (s) { seccion = ETIQUETA[s[1].toLowerCase()] || ''; continue; }
+    let c = l.split(';').map((x) => x.trim());
+    let tipo = '';
+    if (ETIQUETA[c[0].toLowerCase()]) { tipo = ETIQUETA[c[0].toLowerCase()]; c = c.slice(1); }
+    const d = fecha(c[0]);
+    if (!d) { malas++; continue; }
+    if (tipo === 'sueno' || (!tipo && fecha(c[1]))) {
+      const fin = fecha(c[1]);
+      if (!fin || fin <= d) { malas++; continue; }
       if (NO_DORMIDO.test(c[2] || '')) { leidas++; continue; }
       // La noche se asigna al día en que despiertas: lo que termina después de las 18:00 cuenta para el día siguiente.
-      agregar(sueno, diaLocal(new Date(fin.getTime() + 6 * 3600000)), { ini: ini.getTime(), fin: fin.getTime() });
-    } else if (seccion === 'vfc' || seccion === 'fc_reposo' || seccion === 'peso') {
-      const d = fecha(c[0]); let v = num(c[1]);
-      if (!d || !(v > 0)) { malas++; continue; }
-      if (seccion === 'peso' && /lb|libra/i.test(c[2] || '')) v *= LB;
-      agregar(seccion === 'vfc' ? vfc : seccion === 'fc_reposo' ? fc : peso, diaLocal(d), { t: d.getTime(), v });
-    } else { malas++; continue; }
+      agregar(sueno, diaLocal(new Date(fin.getTime() + 6 * 3600000)), { ini: d.getTime(), fin: fin.getTime() });
+    } else {
+      // Si el valor trae la unidad pegada («81.4 kg»), se separa.
+      const m = String(c[1] ?? '').match(/^([\d.,\s]+?)\s*([a-zA-Z]+)?$/);
+      let v = m ? num(m[1]) : NaN;
+      const unidad = `${(m && m[2]) || ''} ${c[2] || ''}`;
+      if (!(v > 0)) { malas++; continue; }
+      if (!tipo) tipo = /kg|lb|libra|kilo/i.test(unidad) ? 'peso' : (seccion && seccion !== 'sueno' ? seccion : 'vfc');
+      if (tipo === 'peso' && /lb|libra/i.test(unidad)) v *= LB;
+      agregar(tipo === 'vfc' ? vfc : tipo === 'fc_reposo' ? fc : peso, diaLocal(d), { t: d.getTime(), v });
+    }
     leidas++;
   }
 
