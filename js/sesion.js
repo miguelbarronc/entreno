@@ -1,6 +1,6 @@
 // Fase 2: registro de la sesión en el gimnasio, temporizador de descanso y cierre con resumen.
 // Cada serie se guarda al tocar ✓, así que si iOS cierra la app no se pierde nada.
-import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError } from './db.js';
+import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError, normalizar, porIndice } from './db.js';
 import { textoEsquema } from './rutinas.js';
 import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado } from './progresion.js';
 import { disposicion } from './salud.js';
@@ -130,7 +130,7 @@ async function cargar(sesion) {
     }
     bloques.push({ e, incKg, sg, inc: incEn(incKg, u), ultima, mejor, filas, editando: new Set() });
   }
-  S = { sesion, bloques };
+  S = { sesion, bloques, catalogo: [...catalogo.values()].filter((x) => x.activo !== false) };
 }
 
 // ---------- pantalla ----------
@@ -252,6 +252,7 @@ function pintarBloque(i) {
     <div class="tarjeta ej ${e.calentamiento ? 'calent' : ''} ${e.biserie ? 'biserie' : ''} ${hechas === b.filas.length ? 'completo' : ''}">
       <div class="ej-nombre">${esc(e.nombre)}</div>
       <div class="ej-detalle">${textoEsquema(e)}${e.unilateral === true ? ' · por lado' : ''} · descanso ${e.descanso_seg >= 120 ? '2 min' : `${e.descanso_seg || 90} s`}${e.biserie ? ` · biserie ${esc(e.biserie)}` : ''}</div>
+      ${e.sustituye ? `<div class="ej-detalle">🔁 Solo por hoy, en lugar de <b>${esc(e.sustituye.nombre)}</b></div>` : ''}
       ${e.notas ? `<div class="ej-detalle">📝 ${esc(e.notas)}</div>` : ''}
       ${e.alternativa ? `<div class="ej-detalle">↔ ${esc(e.alternativa)}</div>` : ''}
       <div class="ej-detalle ultima">${ult}</div>
@@ -259,11 +260,83 @@ function pintarBloque(i) {
       ${b.filas.map((f, j) => filaHtml(i, j, f)).join('')}
       <div class="fila" style="margin-top:6px">
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
+        ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="cambiar" data-i="${i}">Cambiar por hoy</button>` : ''}
+        ${hechas === 0 && e.sustituye && !b.cambiando ? `<button class="btn sec peq" data-acc="original" data-i="${i}">Volver al original</button>` : ''}
         ${e.biserie && sig?.biserie === e.biserie ? `<span class="tenue">Sin descanso: sigue con ${esc(sig.nombre)}</span>` : ''}
       </div>
+      ${b.cambiando ? `<div class="cambio">
+        <label for="busca-${i}">Cambiar <b>${esc(e.nombre)}</b> solo en esta sesión. La rutina no cambia.</label>
+        <input type="search" id="busca-${i}" data-busca="${i}" placeholder="Buscar o escribir uno nuevo" autocomplete="off">
+        <div class="cambio-lista" id="cambio-lista-${i}">${listaCambio(i, '')}</div>
+        <button class="btn sec peq" data-acc="no-cambiar" data-i="${i}">Cancelar</button>
+      </div>` : ''}
     </div>`;
   const nodo = document.getElementById(`ej-${i}`);
   if (nodo) nodo.innerHTML = html;
+}
+
+// ---------- cambiar un ejercicio solo por hoy ----------
+// Opciones para sustituir: primero los del mismo grupo muscular; al escribir, busca en todo el catálogo.
+function listaCambio(i, texto) {
+  const { esc } = ctx;
+  const e = S.bloques[i].e;
+  const actual = S.catalogo.find((x) => x.id === e.ejercicio_id);
+  const grupo = actual?.grupo || e.grupo || '';
+  const q = normalizar(texto);
+  const enSesion = new Set(S.sesion.plan.map((p) => p.ejercicio_id));
+  let lista = S.catalogo.filter((x) => x.id !== e.ejercicio_id && (q ? x.nombre_norm.includes(q) : x.grupo === grupo));
+  lista = lista.sort((a, b) => (b.grupo === grupo) - (a.grupo === grupo) || a.nombre.localeCompare(b.nombre)).slice(0, 12);
+  const botones = lista.map((x) => `<button data-acc="elegir" data-i="${i}" data-ej="${x.id}">${esc(x.nombre)}<small>${esc(x.grupo)}${enSesion.has(x.id) ? ' · ya está en esta sesión' : ''}</small></button>`).join('');
+  const limpio = texto.trim();
+  const existe = q && S.catalogo.some((x) => x.nombre_norm === q);
+  const nuevo = limpio.length >= 3 && !existe
+    ? `<button data-acc="crear" data-i="${i}">➕ Agregar «${esc(limpio)}» como ejercicio nuevo<small>${esc(grupo || 'otro')} · queda en el catálogo</small></button>` : '';
+  return botones + nuevo || '<span class="tenue">Sin resultados. Escribe el nombre para agregarlo.</span>';
+}
+
+async function sustituir(i, ej) {
+  const s = S.sesion;
+  const e = s.plan[i];
+  // Se conserva el esquema (series, reps, descanso); cambian el ejercicio y sus notas, que eran del original.
+  const { notas, alternativa, sustituye, ...resto } = e;
+  s.plan[i] = { ...resto, nombre: ej.nombre, ejercicio_id: ej.id, grupo: ej.grupo || e.grupo,
+    sustituye: sustituye || { ejercicio_id: e.ejercicio_id, nombre: e.nombre, grupo: e.grupo, notas, alternativa } };
+  limpiarBloque(i);
+  await persistir(s);
+  await pantallaSesion(s);
+  ctx.aviso(`Hoy haces ${ej.nombre} en lugar de ${(sustituye || e).nombre}.`);
+}
+
+async function volverAlOriginal(i) {
+  const s = S.sesion;
+  const { sustituye: o, ...resto } = s.plan[i];
+  if (!o) return;
+  const p = { ...resto, nombre: o.nombre, ejercicio_id: o.ejercicio_id, grupo: o.grupo };
+  if (o.notas) p.notas = o.notas;
+  if (o.alternativa) p.alternativa = o.alternativa;
+  s.plan[i] = p;
+  limpiarBloque(i);
+  await persistir(s);
+  await pantallaSesion(s);
+}
+
+// La sugerencia y lo escrito eran del ejercicio anterior: se recalculan con el nuevo.
+function limpiarBloque(i) {
+  const s = S.sesion;
+  delete s.sugerencias[i];
+  for (const k of Object.keys(s.borrador)) if (k.startsWith(`${i}-`)) delete s.borrador[k];
+}
+
+async function crearYSustituir(i, nombre) {
+  const norm = normalizar(nombre);
+  let ej = await porIndice('ejercicios', 'nombre_norm', norm);
+  if (!ej) {
+    const actual = S.catalogo.find((x) => x.id === S.bloques[i].e.ejercicio_id);
+    ej = { nombre, nombre_norm: norm, grupo: actual?.grupo || 'otro', equipo: 'otro', tipo: 'accesorio',
+      incremento_kg: actual?.incremento_kg || 2.5, activo: true, origen: 'sesion', creado_at: new Date().toISOString() };
+    ej.id = await guardar('ejercicios', ej);
+  }
+  await sustituir(i, ej);
 }
 
 function textoSug(sg, u) {
@@ -302,6 +375,14 @@ function guardarBorrador(i, j) {
 }
 
 function alEscribir(ev) {
+  const busca = ev.target.closest('[data-busca]');
+  if (busca) {
+    // Solo se repinta la lista, para no perder el teclado ni el cursor.
+    const i = Number(busca.dataset.busca);
+    const lista = document.getElementById(`cambio-lista-${i}`);
+    if (lista) lista.innerHTML = listaCambio(i, busca.value);
+    return;
+  }
   const el = ev.target.closest('[data-campo]');
   if (!el) return;
   const i = Number(el.dataset.i), j = Number(el.dataset.j);
@@ -323,6 +404,14 @@ async function alTocar(ev) {
       return pintarBloque(i);
     }
     const acc = el.dataset.acc;
+    if (acc === 'cambiar' || acc === 'no-cambiar') { b.cambiando = acc === 'cambiar'; return pintarBloque(i); }
+    if (acc === 'original') return volverAlOriginal(i);
+    if (acc === 'elegir' || acc === 'crear') {
+      if (b.filas.some((x) => x.hecha)) return ctx.aviso('Ya registraste series de este ejercicio.', 'error');
+      if (acc === 'crear') return crearYSustituir(i, document.getElementById(`busca-${i}`)?.value.trim() || '');
+      const ej = S.catalogo.find((x) => x.id === Number(el.dataset.ej));
+      return ej ? sustituir(i, ej) : undefined;
+    }
     const f = b.filas[j];
     if (acc === 'peso+' || acc === 'peso-') {
       const p = num(f.peso) || 0;
@@ -558,7 +647,8 @@ function resumen() {
   }
   const min = Math.max(1, Math.round((Date.now() - new Date(S.sesion.inicio_at).getTime()) / 60000));
   // tonelaje en kg para la base; tonelaje_u en la unidad que estás usando para mostrarlo.
-  return { efectivas, tonelaje: Math.round(tonelaje), tonelaje_u: Math.round(deKg(tonelaje, S.sesion.unidad)), min, records };
+  // Se guarda con 2 decimales: redondeado a kg enteros, al mostrarlo en libras salía 721 en vez de 720.
+  return { efectivas, tonelaje: Math.round(tonelaje * 100) / 100, tonelaje_u: Math.round(deKg(tonelaje, S.sesion.unidad)), min, records };
 }
 
 async function recordsDeSesion() {
@@ -724,15 +814,34 @@ export function avisoCompartir(res) {
 async function pantallaGuardada(sesionId) {
   const { vista, esc } = ctx;
   const texto = await textoResumen(sesionId);
+  // El respaldo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
+  let respaldo = null;
+  try { respaldo = await ctx.armarRespaldo?.(); } catch (e) { registrarError('sesion', `Respaldo: ${e.message}`, e.stack); }
   ctx.$('#titulo').textContent = 'Sesión guardada';
   vista.innerHTML = `
     <div class="tarjeta"><h2>✅ Sesión guardada</h2>
       <p class="tenue">Así se verá el resumen al compartirlo:</p>
       <pre class="resumen">${esc(texto)}</pre>
       <button class="btn ancho" id="compartir">Compartir por WhatsApp</button>
-      <button class="btn sec ancho" id="a-inicio" style="margin-top:10px">Ir a Inicio</button>
-    </div>`;
+    </div>
+    ${respaldo ? `<div class="tarjeta"><h2>Respaldo</h2>
+      <p class="tenue" id="resp-texto">Esta sesión todavía no está respaldada. En Compartir elige <b>Guardar en Archivos</b>, entra a
+      <b>Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b> y hasta entonces toca <b>Guardar</b>.</p>
+      <button class="btn sec ancho" id="respaldar-ya">Respaldar ahora (${(respaldo.size / 1024).toFixed(0)} KB)</button>
+    </div>` : ''}
+    <button class="btn sec ancho" id="a-inicio">Ir a Inicio</button>`;
   ctx.$('#compartir').onclick = async () => avisoCompartir(await compartirTexto(texto));
+  ctx.$('#respaldar-ya')?.addEventListener('click', async () => {
+    try {
+      if (!(await ctx.compartirRespaldo(respaldo))) return; // lo canceló
+      ctx.aviso('Respaldo exportado.');
+      ctx.$('#resp-texto').textContent = '✅ Respaldo exportado con esta sesión incluida.';
+      ctx.$('#respaldar-ya').remove();
+    } catch (e) {
+      ctx.aviso(`No se pudo exportar: ${e.message}`, 'error');
+      registrarError('sesion', e.message, e.stack);
+    }
+  });
   ctx.$('#a-inicio').onclick = () => ctx.ir('inicio');
   window.scrollTo(0, 0);
 }

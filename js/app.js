@@ -9,7 +9,7 @@ import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js'
 import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.7.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -364,11 +364,24 @@ async function rutinas() {
 async function catalogo() {
   const ejercicios = (await todos('ejercicios')).filter((e) => e.activo !== false);
   const grupos = [...new Set(ejercicios.map((e) => e.grupo))].sort();
+  // El incremento se guarda en kg. En libras solo hay tres pasos prácticos, los mismos que usa la sesión.
+  const unidad = await leerConfig('unidad_peso', 'kg');
+  const PASOS_LB = [[2.5, 1.25], [5, 2.5], [10, 5]]; // [lb que ves, kg que se guardan]
+  const PASOS_KG = [0.5, 1, 1.25, 2, 2.5, 5, 10];
+  const opcionesInc = (e) => {
+    if (unidad === 'lb') {
+      const actual = e.incremento_kg <= 1.25 ? 1.25 : e.incremento_kg <= 2.5 ? 2.5 : 5;
+      return PASOS_LB.map(([lb, k]) => `<option value="${k}" ${k === actual ? 'selected' : ''}>${lb} lb</option>`).join('');
+    }
+    const lista = PASOS_KG.includes(e.incremento_kg) ? PASOS_KG : [...PASOS_KG, e.incremento_kg].sort((a, b) => a - b);
+    return lista.map((k) => `<option value="${k}" ${k === e.incremento_kg ? 'selected' : ''}>${k} kg</option>`).join('');
+  };
   vista.innerHTML = `
     <div class="tarjeta">
       <input type="search" id="buscar" placeholder="Buscar ejercicio">
       <select id="grupo" style="margin-top:8px"><option value="">Todos los grupos (${ejercicios.length})</option>
         ${grupos.map((g) => `<option>${esc(g)}</option>`).join('')}</select>
+      <p class="tenue" style="margin-bottom:0"><b>Sube de:</b> lo que aumentan los botones − / + y las sugerencias en ese ejercicio. Ajústalo a los discos o mancuernas de tu gimnasio.</p>
     </div>
     <div class="tarjeta"><ul class="lista" id="lista-ej"></ul></div>
     <div class="tarjeta"><details><summary>Agregar ejercicio</summary>
@@ -376,7 +389,7 @@ async function catalogo() {
       <label for="n-grupo">Grupo muscular</label><select id="n-grupo">${GRUPOS.map((g) => `<option>${g}</option>`).join('')}</select>
       <label for="n-equipo">Equipo</label><select id="n-equipo">${EQUIPOS.map((g) => `<option>${g}</option>`).join('')}</select>
       <label for="n-tipo">Tipo</label><select id="n-tipo"><option value="basico">Básico</option><option value="accesorio" selected>Accesorio</option></select>
-      <label for="n-inc">Incremento mínimo (kg)</label><input id="n-inc" type="number" inputmode="decimal" step="0.25" value="2.5">
+      <label for="n-inc">Sube de</label><select id="n-inc">${opcionesInc({ incremento_kg: 2.5 })}</select>
       <button class="btn ancho" id="n-guardar" style="margin-top:12px">Guardar</button>
     </details></div>`;
 
@@ -387,13 +400,28 @@ async function catalogo() {
       .filter((e) => (!g || e.grupo === g) && (!q || e.nombre_norm.includes(q)))
       .sort((a, b) => a.grupo.localeCompare(b.grupo) || a.nombre.localeCompare(b.nombre));
     $('#lista-ej').innerHTML = filtrados.map((e) => `
-      <li><div class="ej-nombre">${esc(e.nombre)}</div>
-      <div class="ej-detalle">${esc(e.grupo)} · ${esc(e.equipo)} · ${e.tipo === 'basico' ? 'básico' : 'accesorio'} · +${e.incremento_kg} kg${e.origen === 'rutina' ? ' · agregado por una rutina' : ''}</div></li>`).join('')
+      <li><div class="ej-fila"><div><div class="ej-nombre">${esc(e.nombre)}</div>
+      <div class="ej-detalle">${esc(e.grupo)} · ${esc(e.equipo)} · ${e.tipo === 'basico' ? 'básico' : 'accesorio'}${e.origen === 'rutina' ? ' · agregado por una rutina' : e.origen === 'sesion' ? ' · agregado en una sesión' : ''}</div></div>
+      <label class="inc-ej"><span class="tenue">Sube de</span><select data-inc="${e.id}" aria-label="Incremento de ${esc(e.nombre)}">${opcionesInc(e)}</select></label></div></li>`).join('')
       || '<li class="tenue">Sin resultados.</li>';
   };
   $('#buscar').oninput = pintar;
   $('#grupo').onchange = pintar;
   pintar();
+  $('#lista-ej').onchange = async (ev) => {
+    const sel = ev.target.closest('[data-inc]');
+    if (!sel) return;
+    const e = ejercicios.find((x) => x.id === Number(sel.dataset.inc));
+    if (!e) return;
+    try {
+      e.incremento_kg = Number(sel.value);
+      await guardar('ejercicios', e);
+      aviso(`${e.nombre}: ahora sube de ${sel.options[sel.selectedIndex].text}.`);
+    } catch (err) {
+      aviso(`No se pudo guardar: ${err.message}`, 'error');
+      registrarError('catalogo', err.message, err.stack);
+    }
+  };
 
   $('#n-guardar').onclick = async () => {
     const nombre = $('#n-nombre').value.trim();
@@ -542,7 +570,10 @@ async function arrancar() {
     await escribirConfig('version_esquema', 1);
     await pedirPersistencia();
   }
-  configurar({ vista, $, esc, aviso, confirmar, ir, conectarSalud, htmlPegarSalud: HTML_PEGAR_SALUD });
+  configurar({
+    vista, $, esc, aviso, confirmar, ir, conectarSalud, htmlPegarSalud: HTML_PEGAR_SALUD,
+    armarRespaldo: () => armarRespaldo(VERSION), compartirRespaldo,
+  });
   configurarProgreso({ vista, $, esc, aviso, confirmar, ir });
   document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => ir(b.dataset.ruta)));
   await reanudar();
