@@ -3,6 +3,7 @@
 import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError } from './db.js';
 import { textoEsquema } from './rutinas.js';
 import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado } from './progresion.js';
+import { disposicion } from './salud.js';
 
 let ctx = null;      // utilidades de app.js: vista, $, esc, aviso, confirmar, ir
 let S = null;        // estado de la pantalla: { sesion, bloques }
@@ -94,6 +95,14 @@ async function cargar(sesion) {
   const u = sesion.unidad;
   const bloques = [];
   const iaPend = await sugerenciasIAPendientes();
+  // Disposición del día (Apple Salud): se toma una vez al abrir la sesión.
+  if (sesion.disposicion === undefined) {
+    try {
+      const d = await disposicion();
+      sesion.disposicion = d.sinDatos ? null : { alertas: d.alertas, frenar: d.frenar, sueno: d.sueno, vfc: d.vfc, fc: d.fc };
+    } catch (_) { sesion.disposicion = null; }
+  }
+  const opc = sesion.disposicion?.frenar ? { frenar: true, motivoFreno: sesion.disposicion.alertas.join(' y ') } : {};
   sesion.sugerencias = sesion.sugerencias || {};
   for (const [i, e] of sesion.plan.entries()) {
     const { ultima, mejor, sesiones } = await historial(e.ejercicio_id, e.calentamiento, sesion.id);
@@ -101,7 +110,7 @@ async function cargar(sesion) {
     // La sugerencia se calcula una vez al abrir la sesión y se conserva (no cambia mientras entrenas).
     if (!(i in sesion.sugerencias)) {
       const ia = e.calentamiento ? null : iaPend.find((s) => s.ejercicio_id === e.ejercicio_id);
-      sesion.sugerencias[i] = ia ? desdeIA(ia, e, u) : sugerir(e, sesiones, u, incKg);
+      sesion.sugerencias[i] = ia ? desdeIA(ia, e, u) : sugerir(e, sesiones, u, incKg, opc);
     }
     const sg = sesion.sugerencias[i];
     const sgPeso = (j) => (sg && sg.pesos[j] !== undefined ? convertir(sg.pesos[j], sg.unidad, u) : undefined);
@@ -141,6 +150,7 @@ export async function pantallaSesion(sesion) {
       <div class="fila entre"><h2>${esc(sesion.etiqueta)}</h2><div class="unidades" id="unidades">${botonesUnidad()}</div></div>
       <div class="avance"><i id="avance-barra"></i></div>
       <p class="tenue" id="avance-texto"></p>
+      ${sesion.disposicion?.frenar ? `<div class="sug mantener">🛌 Recuperación baja: ${esc(sesion.disposicion.alertas.join(', '))}. Hoy no se sugiere subir peso.</div>` : ''}
     </div>
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
     <div class="tarjeta">

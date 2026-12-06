@@ -27,7 +27,7 @@ function fallida(series, e) {
  * @param u        unidad de la sesión ('kg' | 'lb')
  * @param incKg    incremento mínimo del ejercicio en kg (catálogo)
  */
-export function sugerir(e, sesiones, u, incKg) {
+export function sugerir(e, sesiones, u, incKg, opciones = {}) {
   if (e.calentamiento || !sesiones.length || !sesiones[0].length) return null;
   const ult = sesiones[0];
   const inc = incEn(incKg, u);
@@ -55,6 +55,12 @@ export function sugerir(e, sesiones, u, incKg) {
     pesos = base;
     reps = Array.from({ length: n }, (_, j) => Math.max(objetivoSerie(e, j).min, Math.min(objetivoSerie(e, j).max, ult[j]?.reps ?? objetivoSerie(e, j).min)));
     motivo = 'La vez pasada llegaste al fallo o quedaste bajo el mínimo: mismo peso, cuida la técnica.';
+  } else if ((alcanzaMax || facil) && opciones.frenar) {
+    // Disposición del día baja (sueño, VFC o FC en reposo): te tocaba subir, pero hoy se mantiene.
+    tipo = 'mantener';
+    pesos = base;
+    reps = Array.from({ length: n }, (_, j) => objetivoSerie(e, j).max);
+    motivo = `Te tocaba subir, pero hoy ${opciones.motivoFreno || 'tu recuperación está baja'}: mantén el peso y repite las reps.`;
   } else if (alcanzaMax || facil) {
     tipo = 'subir';
     pesos = base.map((p) => redondearA(p + inc, inc));

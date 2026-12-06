@@ -6,8 +6,9 @@ import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } fro
 import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
 
 import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
+import { importarTextoSalud, disposicion } from './salud.js';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -190,11 +191,14 @@ async function inicio() {
     </div>`;
   }
 
+  const disp = await disposicion();
+  const htmlSalud = tarjetaSalud(disp);
+
   const dias = diasDesde(ultimoResp);
   const claseResp = dias === null || dias >= 7 ? (dias === null ? 'alerta' : 'error') : 'ok';
   const textoResp = dias === null ? 'Nunca has respaldado.' : dias === 0 ? 'Último respaldo: hoy.' : `Último respaldo: hace ${dias} día${dias === 1 ? '' : 's'}.`;
 
-  vista.innerHTML = `${htmlSesion}${htmlUlt}
+  vista.innerHTML = `${htmlSesion}${htmlSalud}${htmlUlt}
     <div class="tarjeta"><h2>Estado</h2>
       <div class="estado"><span class="punto ${alm.persistente ? 'ok' : 'alerta'}"></span>
         <div>${alm.persistente ? 'Almacenamiento persistente activo.' : 'Almacenamiento persistente sin confirmar.'}
@@ -206,6 +210,7 @@ async function inicio() {
     </div>`;
 
   vista.querySelectorAll('[data-ir]').forEach((b) => (b.onclick = () => ir(b.dataset.ir)));
+  conectarSalud(inicio);
   $('#compartir-ult')?.addEventListener('click', async () => avisoCompartir(await compartirTexto(textoUlt)));
   $('#persistir')?.addEventListener('click', async () => {
     const ok = await pedirPersistencia();
@@ -223,6 +228,53 @@ async function inicio() {
       window.scrollTo(0, 0);
     };
   }
+}
+
+// ---------- Apple Salud ----------
+function tarjetaSalud(d) {
+  const flecha = (v, base, malo) => (v === null || !base ? '' : malo(v, base) ? ' 🔻' : ' ✅');
+  const dl = d.ultimaLectura ? diasDesde(d.ultimaLectura) : null;
+  const leida = dl === null ? 'Aún no lees datos de Salud.' : dl === 0 ? 'Leída hoy.' : `Última lectura hace ${dl} día${dl === 1 ? '' : 's'}.`;
+  const datos = d.sinDatos ? '<p class="tenue">Sin datos de hoy. Corre el atajo «Entreno Salud» y toca Leer Salud.</p>' : `
+    <div class="kpis">
+      <div><b>${d.sueno ?? '—'}</b><span>h sueño${d.sueno !== null && d.sueno < 6 ? ' 🔻' : ''}</span></div>
+      <div><b>${d.vfc ?? '—'}</b><span>VFC ms${flecha(d.vfc, d.vfcBase, (v, b) => v < b * 0.85)}</span></div>
+      <div><b>${d.fc ?? '—'}</b><span>FC reposo${flecha(d.fc, d.fcBase, (v, b) => v > b + 5)}</span></div>
+    </div>
+    ${d.vfcBase || d.fcBase ? `<p class="tenue">Tu promedio de 7 días: VFC ${d.vfcBase ? Math.round(d.vfcBase) : '—'} ms · FC ${d.fcBase ? Math.round(d.fcBase) : '—'} lpm</p>` : '<p class="tenue">Con 3 días de datos se calcula tu promedio.</p>'}
+    ${d.frenar ? `<div class="sug mantener">🛌 Recuperación baja (${esc(d.alertas.join(', '))}): hoy la app no te sugerirá subir peso.</div>` : '<div class="sug subir">💪 Listo para entrenar normal.</div>'}`;
+  return `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Salud de hoy</h2>
+      ${d.peso ? `<span class="tenue">Peso ${d.peso.valor} kg</span>` : ''}</div>
+    ${datos}
+    <p class="tenue">${leida}</p>
+    <button class="btn sec peq" id="leer-salud">Leer Salud</button>
+    <div id="pegar-salud" class="oculto">
+      <label for="txt-salud">Pega aquí lo que copió el atajo</label>
+      <textarea id="txt-salud" rows="3"></textarea>
+      <button class="btn peq" id="guardar-salud" style="margin-top:6px">Guardar</button>
+    </div></div>`;
+}
+
+function conectarSalud(recargar) {
+  const procesar = async (texto) => {
+    try {
+      const r = await importarTextoSalud(texto);
+      aviso(`Salud: ${r.dias} días leídos${r.malas ? `, ${r.malas} líneas ignoradas` : ''}.`);
+      recargar();
+    } catch (e) {
+      aviso(e.message, 'error');
+      registrarError('salud', e.message, e.stack);
+    }
+  };
+  $('#leer-salud')?.addEventListener('click', async () => {
+    let texto = '';
+    try { texto = await navigator.clipboard.readText(); } catch (_) { /* sin permiso: se pega a mano */ }
+    if (/^ENTRENO_SALUD/i.test(texto.trim())) return procesar(texto);
+    $('#pegar-salud').classList.remove('oculto');
+    $('#txt-salud').focus();
+    aviso('No encontré los datos en el portapapeles. Corre el atajo o pega el texto aquí.', 'error');
+  });
+  $('#guardar-salud')?.addEventListener('click', () => procesar($('#txt-salud').value));
 }
 
 function listaEjercicios(ejercicios) {
@@ -365,6 +417,11 @@ async function ajustes() {
         <button data-u="lb" class="${unidad === 'lb' ? 'sel' : ''}">Libras (lb)</button>
       </div>
     </div>
+    <div class="tarjeta"><h2>Apple Salud</h2>
+      <p class="tenue">Lo normal es tocar <b>Leer Salud</b> en Inicio después de correr el atajo. Aquí puedes cargar un archivo
+      <b>salud_AAAA-MM-DD.txt</b> que el atajo guardó en Drive → ENTRENAMIENTO → SALUD.</p>
+      <input type="file" id="archivo-salud" accept=".txt,text/plain">
+    </div>
     <div class="tarjeta"><h2>Respaldo</h2>
       <p class="tenue">${ultimoResp ? `Último: ${new Date(ultimoResp).toLocaleString('es-MX')}` : 'Nunca has respaldado.'}</p>
       <p class="tenue">En Compartir elige <b>Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b>.</p>
@@ -383,6 +440,18 @@ async function ajustes() {
     </div>
     <p class="tenue" style="text-align:center">Entreno v${VERSION}</p>`;
 
+  $('#archivo-salud').onchange = async (ev) => {
+    try {
+      const a = await leerArchivo(ev.target);
+      if (!a) return;
+      const r = await importarTextoSalud(a.texto);
+      aviso(`Salud: ${r.dias} días leídos${r.malas ? `, ${r.malas} líneas ignoradas` : ''}.`);
+    } catch (e) {
+      aviso(e.message, 'error');
+      registrarError('salud', e.message, e.stack);
+    }
+    ev.target.value = '';
+  };
   $('#unidad-pref').onclick = async (ev) => {
     const u = ev.target.closest('[data-u]')?.dataset.u;
     if (!u) return;
