@@ -4,7 +4,7 @@ import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } from './respaldo.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const vista = $('#vista');
@@ -93,8 +93,11 @@ function pantallaInstalar() {
       <p class="tenue">Abierta en Safari, iOS puede borrar tus registros si pasas 7 días sin entrar,
       y sus datos quedan separados de los del ícono. Por eso aquí no se registra nada.</p>
       <ol>
-        <li>Toca <b>Compartir</b> (el cuadro con la flecha hacia arriba).</li>
-        <li>Elige <b>Agregar a inicio</b> y confirma.</li>
+        <li>Toca el botón <b>≡</b> a la izquierda de la dirección, en la barra de abajo
+        (si ves el cuadro con la flecha hacia arriba, tócalo directo).</li>
+        <li>Elige <b>Compartir</b>; si no aparece, búscalo en <b>Más (···)</b>.</li>
+        <li>Toca <b>Agregar a inicio</b> (desliza hacia abajo si no lo ves), deja activado
+        <b>Abrir como app web</b> y confirma con <b>Agregar</b>.</li>
         <li>Abre <b>Entreno</b> desde el ícono nuevo.</li>
       </ol>
     </div>`;
