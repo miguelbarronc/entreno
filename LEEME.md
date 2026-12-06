@@ -1,11 +1,21 @@
 # Entreno (app web instalable para iPhone)
 
-Versión 0.5.0.
+Versión 0.6.0.
 - Fase 1: estructura de la app, base de datos local, catálogo, rutinas, respaldo y diagnóstico.
 - Fase 2: registro de la sesión (peso, reps y RIR por serie), temporizador de descanso, «última vez», récords y cierre con notas y molestias. Unidades kg/lb, instalación en Android y resumen para WhatsApp.
 - Fase 3: sugerencias de peso y repeticiones por ejercicio, alerta de estancamiento y sugerencias de la IA por archivo.
 - Apple Salud (0.4.0): sueño, VFC, FC en reposo y peso mediante el atajo «Entreno Salud» (guía en `ENTRENAMIENTO\SALUD\LEEME atajo Entreno Salud.md`). Con sueño < 6 h, VFC 15 % bajo tu promedio de 7 días o FC en reposo +5 lpm, las sugerencias de subir se cambian a mantener.
 - Fase 4 (0.5.0): pantalla Progreso con Historial (cumplimiento semanal contra tu meta, detalle, compartir y borrar sesión), Ejercicios (máximo estimado, peso más alto y volumen por sesión, con tabla), Volumen (series por grupo muscular contra la zona 10-20), Récords y Cuerpo (peso con promedio de 7 días, sueño y VFC).
+- 0.5.1: el lector de Salud reconoce cada línea por su forma; el encabezado y las secciones son opcionales.
+- Fase 5 (0.6.0): respaldo completo y restauración segura (ver abajo). Botón **Leer Salud** dentro de la sesión abierta.
+
+## Respaldo y restauración (`js/respaldo.js`)
+- **Exportar:** Ajustes → Exportar respaldo → Compartir → Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS. En la PC aparece en `H:\Mi unidad\ENTRENAMIENTO\RESPALDOS`.
+- **Archivo:** `entreno_AAAA-MM-DD_HHMM.json`, formato `respaldo_entreno_v1`. Lleva las 10 tablas (ejercicios, rutinas, sesiones, series, medidas, molestias, salud, sugerencias, config, errores), el conteo de filas por tabla y la huella SHA-256 de los datos.
+- **Aviso:** Inicio y Ajustes muestran cuántas sesiones terminadas todavía no están en ningún respaldo.
+- **Restaurar:** Ajustes → Restaurar desde un respaldo. Antes de tocar la base revisa formato, conteos y huella; rechaza archivos cortados o alterados. La confirmación muestra qué trae el respaldo, qué hay en el teléfono y cuántas sesiones más recientes se perderían. Reemplaza todo.
+- **Deshacer:** antes de restaurar guarda en el teléfono una copia de lo que había (base aparte, `entreno_seguridad`). Ajustes → Deshacer la restauración vuelve a ese estado.
+- Los respaldos de versiones anteriores (sin huella ni conteo) se siguen aceptando.
 
 ## Reglas de progresión (`js/progresion.js`)
 Se calculan al abrir la sesión, con la última vez de cada ejercicio, siempre dentro del rango de la rutina:
@@ -34,7 +44,7 @@ Sustituye a la sugerencia automática en la siguiente sesión de ese ejercicio.
 - `js/progresion.js`: reglas de progresión, estancamiento e importación de sugerencias de la IA.
 - `js/salud.js`: lee el texto del atajo de Apple Salud y calcula la disposición del día.
 - `js/progreso.js` y `js/graficas.js`: pantalla Progreso y gráficas SVG sin librerías (funcionan sin internet).
-- `js/respaldo.js`: exporta e importa el respaldo `entreno_AAAA-MM-DD.json`.
+- `js/respaldo.js`: exporta, verifica y restaura el respaldo `entreno_AAAA-MM-DD_HHMM.json`, con copia previa para deshacer.
 - `sw.js`: guarda la app para que funcione sin internet. **Al publicar cambios, sube `VERSION` aquí y en `js/app.js`.**
 
 ## Publicación
