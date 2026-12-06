@@ -3,9 +3,21 @@ import { abrir, todos, guardar, contar, leerConfig, escribirConfig, normalizar, 
 import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } from './respaldo.js';
-import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar } from './sesion.js';
+import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.2.2';
+
+// Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
+let promptInstalar = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  promptInstalar = e;
+  if (document.body.classList.contains('sin-nav')) pantallaInstalar();
+});
+window.addEventListener('appinstalled', () => {
+  promptInstalar = null;
+  if (document.body.classList.contains('sin-nav')) pantallaInstalar(true);
+});
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const vista = $('#vista');
@@ -51,6 +63,8 @@ const etiquetaOrigen = (o) => `<span class="etiqueta ${esc(String(o).toLowerCase
 
 // ---------- entorno: iPhone, instalación y almacenamiento ----------
 const esIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const esAndroid = () => /Android/i.test(navigator.userAgent);
+const esCelular = () => esIOS() || esAndroid();
 const instalada = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
 async function estadoAlmacenamiento() {
@@ -86,9 +100,37 @@ async function ir(ruta) {
   window.scrollTo(0, 0);
 }
 
-function pantallaInstalar() {
+function pantallaInstalar(yaInstalada = false) {
   document.body.classList.add('sin-nav');
   $('#titulo').textContent = 'Instala Entreno';
+  if (esAndroid()) {
+    vista.innerHTML = `
+    <div class="tarjeta instalar">
+      <div class="grande">📲</div>
+      <h2>${yaInstalada ? 'Lista: ábrela desde el ícono' : 'Primero instálala en tu teléfono'}</h2>
+      <p class="tenue">${yaInstalada
+        ? 'Cierra esta pestaña y abre <b>Entreno</b> desde la pantalla principal o el cajón de apps.'
+        : 'En una pestaña del navegador, Chrome puede borrar tus registros y sus datos quedan separados de los de la app. Por eso aquí no se registra nada.'}</p>
+      ${yaInstalada ? '' : promptInstalar
+        ? '<button class="btn ancho" id="instalar-ya">Instalar Entreno</button><p class="tenue">Si el botón no responde, usa los pasos de abajo.</p>'
+        : ''}
+      ${yaInstalada ? '' : `<ol>
+        <li>Abre esta página en <b>Chrome</b>.</li>
+        <li>Toca <b>⋮</b> (arriba a la derecha).</li>
+        <li>Elige <b>Instalar app</b> o <b>Agregar a pantalla principal</b> y confirma.</li>
+        <li>Abre <b>Entreno</b> desde el ícono nuevo.</li>
+      </ol>`}
+    </div>`;
+    $('#instalar-ya')?.addEventListener('click', async () => {
+      const p = promptInstalar;
+      if (!p) return;
+      p.prompt();
+      const { outcome } = await p.userChoice;
+      promptInstalar = null;
+      if (outcome !== 'accepted') pantallaInstalar();
+    });
+    return;
+  }
   vista.innerHTML = `
     <div class="tarjeta instalar">
       <div class="grande">📲</div>
@@ -111,10 +153,16 @@ async function inicio() {
   const enCurso = await sesionEnCurso();
   if (enCurso) return pantallaSesion(enCurso);
 
-  const [rutina, alm, ultimoResp, posicion, nRutinas] = await Promise.all([
+  const [rutina, alm, ultimoResp, posicion, nRutinas, ultSes] = await Promise.all([
     rutinaActiva(), estadoAlmacenamiento(), leerConfig('ultimo_respaldo_at'),
-    leerConfig('posicion_siguiente', 1), contar('rutinas'),
+    leerConfig('posicion_siguiente', 1), contar('rutinas'), ultimaSesionCompletada(),
   ]);
+  // El texto se arma ahora: iOS solo abre Compartir si se llama directo desde el toque.
+  const textoUlt = ultSes ? await textoResumen(ultSes.id) : '';
+  const htmlUlt = ultSes ? `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Última sesión</h2>
+      <span class="tenue">${esc(new Date(ultSes.inicio_at).toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' }))}</span></div>
+      <p class="tenue">${esc(ultSes.etiqueta)} · ${ultSes.duracion_min} min · ${ultSes.series_efectivas} series${ultSes.records?.length ? ` · 🏆 ${ultSes.records.length}` : ''}</p>
+      <button class="btn sec peq" id="compartir-ult">Compartir resumen</button></div>` : '';
 
   let htmlSesion;
   if (!rutina) {
@@ -144,18 +192,19 @@ async function inicio() {
   const claseResp = dias === null || dias >= 7 ? (dias === null ? 'alerta' : 'error') : 'ok';
   const textoResp = dias === null ? 'Nunca has respaldado.' : dias === 0 ? 'Último respaldo: hoy.' : `Último respaldo: hace ${dias} día${dias === 1 ? '' : 's'}.`;
 
-  vista.innerHTML = `${htmlSesion}
+  vista.innerHTML = `${htmlSesion}${htmlUlt}
     <div class="tarjeta"><h2>Estado</h2>
       <div class="estado"><span class="punto ${alm.persistente ? 'ok' : 'alerta'}"></span>
         <div>${alm.persistente ? 'Almacenamiento persistente activo.' : 'Almacenamiento persistente sin confirmar.'}
         ${alm.persistente ? '' : '<br><button class="btn peq" id="persistir">Pedirlo ahora</button>'}</div></div>
       <div class="estado"><span class="punto ${claseResp}"></span>
         <div>${textoResp}${claseResp !== 'ok' ? '<br><button class="btn peq" data-ir="ajustes">Respaldar</button>' : ''}</div></div>
-      <div class="estado"><span class="punto ${instalada() || !esIOS() ? 'ok' : 'error'}"></span>
+      <div class="estado"><span class="punto ${instalada() || !esCelular() ? 'ok' : 'error'}"></span>
         <div>${instalada() ? 'Abierta desde el ícono instalado.' : 'Abierta en el navegador (modo de prueba en PC).'}</div></div>
     </div>`;
 
   vista.querySelectorAll('[data-ir]').forEach((b) => (b.onclick = () => ir(b.dataset.ir)));
+  $('#compartir-ult')?.addEventListener('click', async () => avisoCompartir(await compartirTexto(textoUlt)));
   $('#persistir')?.addEventListener('click', async () => {
     const ok = await pedirPersistencia();
     aviso(ok ? 'Listo: el iPhone no borrará tus datos.' : 'El sistema no lo concedió. Asegúrate de abrirla desde el ícono.', ok ? '' : 'error');
@@ -358,7 +407,7 @@ async function arrancar() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch((e) => registrarError('arranque', 'Service worker: ' + e.message));
   }
-  if (esIOS() && !instalada()) return pantallaInstalar();
+  if (esCelular() && !instalada()) return pantallaInstalar();
 
   await abrir();
   await sembrarCatalogo();

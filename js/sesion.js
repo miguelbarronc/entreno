@@ -426,6 +426,8 @@ function desbloquearAudio() {
 }
 
 function sonar() {
+  // Android vibra; iPhone ignora esta línea (Safari no permite vibrar).
+  try { navigator.vibrate?.([400, 150, 400, 150, 400]); } catch (_) { /* nada */ }
   if (!audio) return;
   try {
     if (audio.state === 'suspended') audio.resume();
@@ -546,7 +548,7 @@ async function pantallaTerminar() {
       const zona = ctx.$('#t-zona').value;
       const s = {
         ...abierta, estado: 'completada', fin_at: new Date().toISOString(), duracion_min: r.min,
-        series_efectivas: r.efectivas, tonelaje_kg: r.tonelaje, notas: ctx.$('#t-notas').value.trim(),
+        series_efectivas: r.efectivas, tonelaje_kg: r.tonelaje, notas: ctx.$('#t-notas').value.trim(), records,
         descanso_inicio_at: null, descanso_objetivo_seg: null, descanso_ejercicio_id: null, borrador: {},
       };
       abierta.estado = 'cerrando'; // a partir de aquí ningún guardado pendiente la toca
@@ -563,7 +565,7 @@ async function pantallaTerminar() {
       });
       cerrar();
       ctx.aviso(`Sesión guardada: ${r.efectivas} series, ${r.min} min.`);
-      ctx.ir('inicio');
+      await pantallaGuardada(s.id);
     } catch (e) {
       abierta.estado = 'en_curso';
       ctx.aviso(`No se pudo guardar: ${e.message}`, 'error');
@@ -590,6 +592,72 @@ async function borrarSesion() {
   cerrar();
   ctx.aviso('Sesión descartada.');
   ctx.ir('inicio');
+}
+
+// ---------- compartir resumen (WhatsApp u otra app) ----------
+export async function ultimaSesionCompletada() {
+  const ses = (await todos('sesiones')).filter((s) => s.estado === 'completada');
+  return ses.sort((a, b) => String(b.fin_at).localeCompare(String(a.fin_at)))[0] || null;
+}
+
+// Texto con formato de WhatsApp (*negritas*, _cursivas_). Se arma antes del toque:
+// iOS solo abre Compartir si se llama directo desde el gesto del usuario.
+export async function textoResumen(sesionId) {
+  const s = await obtener('sesiones', sesionId);
+  if (!s) return '';
+  const u = UNIDADES.includes(s.unidad) ? s.unidad : 'kg';
+  const series = (await todosPorIndice('series', 'sesion_id', sesionId)).sort((a, b) => a.orden_plan - b.orden_plan || a.num_serie - b.num_serie);
+  const molestias = (await todos('molestias')).filter((m) => m.sesion_id === sesionId);
+  const fecha = new Date(s.inicio_at).toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' });
+  const lineas = [`🏋️ *${s.etiqueta}* · ${fecha}`];
+  lineas.push(`⏱ ${s.duracion_min} min · ${s.series_efectivas} series · ${Math.round(deKg(s.tonelaje_kg || 0, u)).toLocaleString('es-MX')} ${u} movidos`);
+  if (s.records?.length) lineas.push(`🏆 Récords: ${s.records.join('; ')}`);
+  lineas.push('');
+  for (const [i, e] of (s.plan || []).entries()) {
+    const del = series.filter((x) => x.orden_plan === i);
+    if (!del.length) continue;
+    const pesos = del.map((x) => kg(pesoEn(x, u)));
+    const mismo = pesos.every((p) => p === pesos[0]);
+    const detalle = mismo
+      ? `${pesos[0]} ${u} × ${del.map((x) => x.reps).join(', ')}`
+      : `${del.map((x, k) => `${pesos[k]}×${x.reps}`).join(', ')} ${u}`;
+    lineas.push(`${e.calentamiento ? '_Calentamiento_ ' : ''}*${e.nombre}*`);
+    lineas.push(`   ${detalle}`);
+  }
+  if (s.notas) lineas.push('', `📝 ${s.notas}`);
+  for (const m of molestias) lineas.push(`⚠️ Molestia: ${m.zona_cuerpo} ${m.intensidad}/10${m.descripcion ? ` (${m.descripcion})` : ''}`);
+  lineas.push('', '_Registrado con Entreno_');
+  return lineas.join('\n');
+}
+
+// Debe llamarse directo desde el toque. Abre el menú Compartir (ahí aparece WhatsApp);
+// si el dispositivo no lo tiene, copia el texto para pegarlo.
+export async function compartirTexto(texto) {
+  if (navigator.share) {
+    try { await navigator.share({ text: texto }); return 'compartido'; } catch (e) { if (e.name === 'AbortError') return 'cancelado'; }
+  }
+  try { await navigator.clipboard.writeText(texto); return 'copiado'; } catch (_) { return 'error'; }
+}
+
+export function avisoCompartir(res) {
+  if (res === 'copiado') ctx.aviso('Resumen copiado: pégalo en WhatsApp.');
+  else if (res === 'error') ctx.aviso('No se pudo compartir ni copiar.', 'error');
+}
+
+async function pantallaGuardada(sesionId) {
+  const { vista, esc } = ctx;
+  const texto = await textoResumen(sesionId);
+  ctx.$('#titulo').textContent = 'Sesión guardada';
+  vista.innerHTML = `
+    <div class="tarjeta"><h2>✅ Sesión guardada</h2>
+      <p class="tenue">Así se verá el resumen al compartirlo:</p>
+      <pre class="resumen">${esc(texto)}</pre>
+      <button class="btn ancho" id="compartir">Compartir por WhatsApp</button>
+      <button class="btn sec ancho" id="a-inicio" style="margin-top:10px">Ir a Inicio</button>
+    </div>`;
+  ctx.$('#compartir').onclick = async () => avisoCompartir(await compartirTexto(texto));
+  ctx.$('#a-inicio').onclick = () => ctx.ir('inicio');
+  window.scrollTo(0, 0);
 }
 
 function cerrar() {
