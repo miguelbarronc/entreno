@@ -16,7 +16,7 @@ Versión 0.1.0. Corresponde a la fase 1: estructura de la app, base de datos loc
 
 ## Instalación en el iPhone
 1. Abre la URL en Safari.
-2. Toca Compartir → Agregar a inicio.
+2. Toca ≡ (o el cuadro con la flecha) → Compartir → Agregar a inicio.
 3. Abre la app desde el ícono.
 4. En Rutinas → Importar, elige los JSON desde Archivos → Google Drive → ENTRENAMIENTO → RUTINAS → _por_cargar.
 5. En Inicio, confirma que diga «Almacenamiento persistente activo».
