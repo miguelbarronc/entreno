@@ -5,7 +5,7 @@ import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rut
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo } from './respaldo.js';
 import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar } from './sesion.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const vista = $('#vista');
@@ -282,12 +282,19 @@ async function catalogo() {
 }
 
 async function ajustes() {
-  const [alm, errores, ultimoResp] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at')]);
+  const [alm, errores, ultimoResp, unidad] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg')]);
   // El archivo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
   let respaldo = await armarRespaldo(VERSION);
   const textoErrores = errores.slice().reverse().map((e) => `${e.fecha_hora} [${e.pantalla}] ${e.mensaje}${e.detalle ? `\n  ${e.detalle.split('\n').slice(0, 3).join('\n  ')}` : ''}`).join('\n');
 
   vista.innerHTML = `
+    <div class="tarjeta"><h2>Unidad de peso</h2>
+      <p class="tenue">Con la que capturas en el gimnasio. También puedes cambiarla dentro de la sesión; el historial se convierte solo.</p>
+      <div class="unidades grande" id="unidad-pref">
+        <button data-u="kg" class="${unidad === 'kg' ? 'sel' : ''}">Kilogramos (kg)</button>
+        <button data-u="lb" class="${unidad === 'lb' ? 'sel' : ''}">Libras (lb)</button>
+      </div>
+    </div>
     <div class="tarjeta"><h2>Respaldo</h2>
       <p class="tenue">${ultimoResp ? `Último: ${new Date(ultimoResp).toLocaleString('es-MX')}` : 'Nunca has respaldado.'}</p>
       <p class="tenue">En Compartir elige <b>Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b>.</p>
@@ -306,6 +313,13 @@ async function ajustes() {
     </div>
     <p class="tenue" style="text-align:center">Entreno v${VERSION}</p>`;
 
+  $('#unidad-pref').onclick = async (ev) => {
+    const u = ev.target.closest('[data-u]')?.dataset.u;
+    if (!u) return;
+    await escribirConfig('unidad_peso', u);
+    aviso(u === 'lb' ? 'Capturarás en libras.' : 'Capturarás en kilogramos.');
+    ajustes();
+  };
   $('#exportar').onclick = async () => {
     try {
       if (await compartirRespaldo(respaldo)) aviso('Respaldo exportado.');

@@ -18,6 +18,17 @@ const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart
 const hoy = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 const kg = (n) => (Number.isInteger(n) ? n : n.toFixed(2).replace(/0$/, ''));
 
+// Unidades: todo se guarda en kg (peso_kg, e1rm_kg) para que historial y récords sean comparables;
+// además cada serie guarda lo que escribiste (peso_ingresado + unidad) para mostrarlo tal cual.
+const LB = 0.45359237;
+const UNIDADES = ['kg', 'lb'];
+const deKg = (v, u) => (u === 'lb' ? Math.round((v / LB) * 2) / 2 : Math.round(v * 100) / 100);
+const aKg = (v, u) => (u === 'lb' ? Math.round(v * LB * 1000) / 1000 : v);
+const convertir = (v, de, a) => (de === a ? v : deKg(aKg(v, de), a));
+const pesoEn = (s, u) => (s.unidad === u && s.peso_ingresado != null ? s.peso_ingresado : deKg(s.peso_kg, u));
+// Incremento del botón +/−: en libras, el equivalente práctico a los discos del gimnasio.
+const incEn = (incKg, u) => (u === 'kg' ? incKg : incKg <= 1.25 ? 2.5 : incKg <= 2.5 ? 5 : 10);
+
 export function configurar(utilidades) { ctx = utilidades; }
 
 // Solo guarda mientras la sesión siga abierta: evita que un guardado tardío reviva una sesión ya cerrada o descartada.
@@ -43,7 +54,7 @@ export async function iniciarSesion(rutina, pos) {
     posicion: pos, total_posiciones: rutina.secuencia.length,
     plan: dia.ejercicios, fecha: hoy(), inicio_at: new Date().toISOString(), estado: 'en_curso',
     descanso_inicio_at: null, descanso_objetivo_seg: null, descanso_ejercicio_id: null, descanso_avisado: false,
-    borrador: {}, extras: {},
+    borrador: {}, extras: {}, unidad: await leerConfig('unidad_peso', 'kg'),
   };
   sesion.id = await guardar('sesiones', sesion);
   await escribirConfig('sesion_en_curso', sesion.id);
@@ -76,6 +87,8 @@ const repsBase = (e, j) => (Array.isArray(e.reps_por_serie) ? (e.reps_por_serie[
 async function cargar(sesion) {
   const catalogo = new Map((await todos('ejercicios')).map((e) => [e.id, e]));
   const guardadas = await todosPorIndice('series', 'sesion_id', sesion.id);
+  if (!UNIDADES.includes(sesion.unidad)) sesion.unidad = await leerConfig('unidad_peso', 'kg');
+  const u = sesion.unidad;
   const bloques = [];
   for (const [i, e] of sesion.plan.entries()) {
     const { ultima, mejor } = await historial(e.ejercicio_id, e.calentamiento, sesion.id);
@@ -84,18 +97,21 @@ async function cargar(sesion) {
     const filas = [];
     for (let j = 0; j < n; j++) {
       const g = mias.find((s) => s.num_serie === j + 1);
-      if (g) { filas.push({ id: g.id, peso: g.peso_kg, reps: g.reps, rir: g.rir, hecha: true }); continue; }
+      if (g) { filas.push({ id: g.id, serie: g, peso: pesoEn(g, u), reps: g.reps, rir: g.rir, hecha: true }); continue; }
       const b = sesion.borrador?.[`${i}-${j}`];
       const prev = ultima?.series[j] || ultima?.series.at(-1);
       const pesoAnt = filas[j - 1]?.peso;
+      let pesoB = b?.peso;
+      if (pesoB !== undefined && pesoB !== '' && b.unidad && b.unidad !== u && Number.isFinite(num(pesoB))) pesoB = convertir(num(pesoB), b.unidad, u);
       filas.push({
-        id: null, hecha: false,
-        peso: b?.peso ?? prev?.peso_kg ?? (pesoAnt !== undefined && pesoAnt !== '' ? pesoAnt : ''),
+        id: null, hecha: false, auto: !b, // auto: precargada, todavía sin tocar
+        peso: pesoB ?? (prev ? pesoEn(prev, u) : undefined) ?? (pesoAnt !== undefined && pesoAnt !== '' ? pesoAnt : ''),
         reps: b?.reps ?? prev?.reps ?? repsBase(e, j),
         rir: e.calentamiento ? null : (b?.rir ?? 2),
       });
     }
-    bloques.push({ e, inc: catalogo.get(e.ejercicio_id)?.incremento_kg || 2.5, ultima, mejor, filas, editando: new Set() });
+    const incKg = catalogo.get(e.ejercicio_id)?.incremento_kg || 2.5;
+    bloques.push({ e, incKg, inc: incEn(incKg, u), ultima, mejor, filas, editando: new Set() });
   }
   S = { sesion, bloques };
 }
@@ -108,7 +124,7 @@ export async function pantallaSesion(sesion) {
   vista.innerHTML = `
     <div class="tarjeta">
       <div class="fila entre"><span class="tenue">Sesión ${sesion.posicion} de ${sesion.total_posiciones}</span><span class="tenue" id="cron">0:00</span></div>
-      <h2>${esc(sesion.etiqueta)}</h2>
+      <div class="fila entre"><h2>${esc(sesion.etiqueta)}</h2><div class="unidades" id="unidades">${botonesUnidad()}</div></div>
       <div class="avance"><i id="avance-barra"></i></div>
       <p class="tenue" id="avance-texto"></p>
     </div>
@@ -128,6 +144,27 @@ export async function pantallaSesion(sesion) {
   arrancarReloj();
 }
 
+const botonesUnidad = () => UNIDADES.map((x) => `<button data-u="${x}" class="${S.sesion.unidad === x ? 'sel' : ''}">${x}</button>`).join('');
+
+// Cambia kg ⇄ lb en plena sesión: convierte lo que está por capturar y vuelve a mostrar lo ya hecho.
+async function cambiarUnidad(nu) {
+  const vieja = S.sesion.unidad;
+  if (nu === vieja) return;
+  for (const [i, b] of S.bloques.entries()) {
+    b.inc = incEn(b.incKg, nu);
+    for (const [j, f] of b.filas.entries()) {
+      if (f.serie) { f.peso = pesoEn(f.serie, nu); continue; }
+      if (f.peso !== '' && Number.isFinite(num(f.peso))) f.peso = convertir(num(f.peso), vieja, nu);
+      if (S.sesion.borrador[`${i}-${j}`]) S.sesion.borrador[`${i}-${j}`] = { ...S.sesion.borrador[`${i}-${j}`], peso: f.peso, unidad: nu };
+    }
+  }
+  S.sesion.unidad = nu;
+  await persistir(S.sesion);
+  await escribirConfig('unidad_peso', nu);
+  ctx.$('#unidades').innerHTML = botonesUnidad();
+  S.bloques.forEach((_, i) => pintarBloque(i));
+}
+
 function pintarAvance() {
   const ef = S.bloques.filter((b) => !b.e.calentamiento);
   const total = ef.reduce((s, b) => s + b.filas.length, 0);
@@ -144,7 +181,7 @@ function pintarBloque(i) {
   const e = b.e;
   const sig = S.sesion.plan[i + 1];
   const ult = b.ultima
-    ? `Última vez (${esc(b.ultima.fecha)}): ${b.ultima.series.map((s) => `${kg(s.peso_kg)}×${s.reps}`).join(', ')}`
+    ? `Última vez (${esc(b.ultima.fecha)}, ${S.sesion.unidad}): ${b.ultima.series.map((s) => `${kg(pesoEn(s, S.sesion.unidad))}×${s.reps}`).join(', ')}`
     : 'Primera vez: anota el peso con el que trabajes.';
   const hechas = b.filas.filter((f) => f.hecha).length;
   const html = `
@@ -168,14 +205,14 @@ function filaHtml(i, j, f) {
   const b = S.bloques[i];
   if (f.hecha && !b.editando.has(j)) {
     return `<div class="serie hecha"><span class="s-n">S${j + 1}</span>
-      <span>✓ <b>${kg(f.peso)} kg × ${f.reps}</b>${f.rir !== null && f.rir !== undefined ? ` · RIR ${f.rir}` : ''}</span>
+      <span>✓ <b>${kg(Number(f.peso))} ${S.sesion.unidad} × ${f.reps}</b>${f.rir !== null && f.rir !== undefined ? ` · RIR ${f.rir}` : ''}</span>
       <button class="btn sec peq" data-acc="editar" data-i="${i}" data-j="${j}">Editar</button></div>`;
   }
   const rir = b.e.calentamiento ? '<span class="tenue">calentamiento</span>' : `<div class="rir"><span class="tenue">RIR</span>${[0, 1, 2, 3, 4].map((r) => `<button class="${f.rir === r ? 'sel' : ''}" data-rir="${r}" data-i="${i}" data-j="${j}">${r}</button>`).join('')}</div>`;
   return `<div class="serie" data-i="${i}" data-j="${j}">
     <div class="s-cab"><span class="s-n">S${j + 1}</span><span class="tenue">objetivo ${objetivo(b.e, j)}</span></div>
     <div class="pasos">
-      <div class="paso"><button data-acc="peso-" data-i="${i}" data-j="${j}">−</button><input data-campo="peso" data-i="${i}" data-j="${j}" inputmode="decimal" value="${f.peso}" aria-label="Peso"><button data-acc="peso+" data-i="${i}" data-j="${j}">+</button><span class="u">kg</span></div>
+      <div class="paso"><button data-acc="peso-" data-i="${i}" data-j="${j}">−</button><input data-campo="peso" data-i="${i}" data-j="${j}" inputmode="decimal" value="${f.peso}" aria-label="Peso"><button data-acc="peso+" data-i="${i}" data-j="${j}">+</button><span class="u">${S.sesion.unidad}</span></div>
       <div class="paso"><button data-acc="reps-" data-i="${i}" data-j="${j}">−</button><input data-campo="reps" data-i="${i}" data-j="${j}" inputmode="numeric" value="${f.reps}" aria-label="Repeticiones"><button data-acc="reps+" data-i="${i}" data-j="${j}">+</button><span class="u">reps</span></div>
     </div>
     <div class="fila entre" style="margin-top:6px">${rir}<button class="btn listo" data-acc="hecha" data-i="${i}" data-j="${j}">✓</button></div>
@@ -185,7 +222,8 @@ function filaHtml(i, j, f) {
 // ---------- interacción ----------
 function guardarBorrador(i, j) {
   const f = S.bloques[i].filas[j];
-  S.sesion.borrador[`${i}-${j}`] = { peso: f.peso, reps: f.reps, rir: f.rir };
+  f.auto = false;
+  S.sesion.borrador[`${i}-${j}`] = { peso: f.peso, reps: f.reps, rir: f.rir, unidad: S.sesion.unidad };
   clearTimeout(tGuardar);
   const s = S.sesion;
   tGuardar = setTimeout(() => { if (S?.sesion === s) persistir(s).catch(() => {}); }, 400);
@@ -200,12 +238,13 @@ function alEscribir(ev) {
 }
 
 async function alTocar(ev) {
-  const el = ev.target.closest('[data-acc],[data-rir]');
+  const el = ev.target.closest('[data-acc],[data-rir],[data-u]');
   if (!el) return;
   desbloquearAudio();
   const i = Number(el.dataset.i), j = Number(el.dataset.j);
   const b = S.bloques[i];
   try {
+    if (el.dataset.u) return cambiarUnidad(el.dataset.u);
     if (el.dataset.rir !== undefined) {
       b.filas[j].rir = Number(el.dataset.rir);
       guardarBorrador(i, j);
@@ -228,7 +267,7 @@ async function alTocar(ev) {
     if (acc === 'extra') {
       S.sesion.extras[i] = (S.sesion.extras[i] || 0) + 1;
       const ant = b.filas.at(-1);
-      b.filas.push({ id: null, hecha: false, peso: ant?.peso ?? '', reps: ant?.reps ?? repsBase(b.e, b.filas.length), rir: b.e.calentamiento ? null : 2 });
+      b.filas.push({ id: null, hecha: false, auto: true, peso: ant?.peso ?? '', reps: ant?.reps ?? repsBase(b.e, b.filas.length), rir: b.e.calentamiento ? null : 2 });
       await persistir(S.sesion);
       return pintarBloque(i);
     }
@@ -249,25 +288,28 @@ async function completar(i, j) {
   if (!(reps > 0)) return ctx.aviso('Escribe las repeticiones.', 'error');
 
   const nueva = !f.id;
+  const u = S.sesion.unidad;
+  const pesoKg = aKg(peso, u);
   const fila = {
     sesion_id: S.sesion.id, ejercicio_id: e.ejercicio_id, orden_plan: i, num_serie: j + 1,
-    es_calentamiento: !!e.calentamiento, peso_kg: peso, reps,
-    rir: e.calentamiento ? null : f.rir, e1rm_kg: e.calentamiento ? null : e1rm(peso, reps),
+    es_calentamiento: !!e.calentamiento, peso_kg: pesoKg, peso_ingresado: peso, unidad: u, reps,
+    rir: e.calentamiento ? null : f.rir, e1rm_kg: e.calentamiento ? null : e1rm(pesoKg, reps),
     completada_at: new Date().toISOString(),
   };
   if (f.id) fila.id = f.id;
   f.id = await guardar('series', fila);
-  Object.assign(f, { peso, reps, hecha: true });
+  fila.id = f.id;
+  Object.assign(f, { serie: fila, peso, reps, hecha: true });
   b.editando.delete(j);
   delete S.sesion.borrador[`${i}-${j}`];
 
-  // Las series siguientes que sigan vacías toman el peso que acabas de usar.
+  // Las series siguientes que no has tocado (vacías o precargadas) toman el peso que acabas de usar.
   for (const sf of b.filas.slice(j + 1)) {
-    if (!sf.hecha && (sf.peso === '' || sf.peso === undefined)) sf.peso = peso;
+    if (!sf.hecha && (sf.auto || sf.peso === '' || sf.peso === undefined)) sf.peso = peso;
   }
 
   if (fila.e1rm_kg && b.mejor && fila.e1rm_kg > b.mejor) {
-    ctx.aviso(`🏆 Récord en ${e.nombre}: máximo estimado ${kg(fila.e1rm_kg)} kg (antes ${kg(b.mejor)}).`);
+    ctx.aviso(`🏆 Récord en ${e.nombre}: máximo estimado ${kg(deKg(fila.e1rm_kg, u))} ${u} (antes ${kg(deKg(b.mejor, u))}).`);
     b.mejor = fila.e1rm_kg;
   }
 
@@ -438,10 +480,11 @@ function resumen() {
     const hechas = b.filas.filter((f) => f.hecha);
     if (b.e.calentamiento) continue;
     efectivas += hechas.length;
-    tonelaje += hechas.reduce((s, f) => s + f.peso * f.reps, 0);
+    tonelaje += hechas.reduce((s, f) => s + (f.serie?.peso_kg ?? 0) * f.reps, 0);
   }
   const min = Math.max(1, Math.round((Date.now() - new Date(S.sesion.inicio_at).getTime()) / 60000));
-  return { efectivas, tonelaje: Math.round(tonelaje), min, records };
+  // tonelaje en kg para la base; tonelaje_u en la unidad que estás usando para mostrarlo.
+  return { efectivas, tonelaje: Math.round(tonelaje), tonelaje_u: Math.round(deKg(tonelaje, S.sesion.unidad)), min, records };
 }
 
 async function recordsDeSesion() {
@@ -449,10 +492,11 @@ async function recordsDeSesion() {
   const out = [];
   for (const b of S.bloques) {
     if (b.e.calentamiento) continue;
-    const mejorHoy = Math.max(0, ...b.filas.filter((f) => f.hecha).map((f) => e1rm(f.peso, f.reps) || 0));
+    const mejorHoy = Math.max(0, ...b.filas.filter((f) => f.hecha).map((f) => f.serie?.e1rm_kg || 0));
     if (!mejorHoy) continue;
     const { mejor } = await historial(b.e.ejercicio_id, false, S.sesion.id);
-    if (mejor && mejorHoy > mejor) out.push(`${b.e.nombre}: ${kg(mejorHoy)} kg (antes ${kg(mejor)})`);
+    const u = S.sesion.unidad;
+    if (mejor && mejorHoy > mejor) out.push(`${b.e.nombre}: ${kg(deKg(mejorHoy, u))} ${u} (antes ${kg(deKg(mejor, u))})`);
   }
   return out;
 }
@@ -473,7 +517,7 @@ async function pantallaTerminar() {
       <div class="kpis">
         <div><b>${r.min}</b><span>min</span></div>
         <div><b>${r.efectivas}</b><span>series</span></div>
-        <div><b>${r.tonelaje.toLocaleString('es-MX')}</b><span>kg movidos</span></div>
+        <div><b>${r.tonelaje_u.toLocaleString('es-MX')}</b><span>${S.sesion.unidad} movidos</span></div>
       </div>
       ${records.length ? `<h3>🏆 Récords de hoy</h3><ul>${records.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="tenue">Sin récords nuevos hoy.</p>'}
     </div>
