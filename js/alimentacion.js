@@ -100,7 +100,7 @@ export async function importarDieta(d, archivo = '') {
       vigente_desde: d.vigente_desde || previa?.vigente_desde || null, vigente_hasta: d.vigente_hasta || previa?.vigente_hasta || null,
       objetivos: { ...(d.objetivos || {}), agua_ml: d.objetivos?.agua_ml ?? previa?.objetivos?.agua_ml ?? null },
       comidas, suplementos: (d.suplementos || []).map(limpiarSuplemento),
-      ciclo: (d.ciclo?.elementos || []).map(limpiarSuplemento),
+      // Regla de Miguel (v0.8.6): del plan del coach se toma todo excepto el ciclo, que no se guarda.
       archivo, importada_at: ahora, activa: previa ? previa.activa : !dietas.some((x) => x.activa),
     };
     if (previa) fila.id = previa.id;
@@ -109,7 +109,22 @@ export async function importarDieta(d, archivo = '') {
   });
 }
 
+// Quita el ciclo de los planes cargados antes de la 0.8.6 (o de un respaldo viejo) y sus marcas.
+let ciclosRevisados = false;
+async function quitarCiclos() {
+  try {
+    // Los planes se revisan siempre (un respaldo viejo restaurado podría traerlo de vuelta); las marcas, una vez por apertura.
+    for (const d of await todos('dietas')) {
+      if ('ciclo' in d) { const { ciclo, ...resto } = d; await guardar('dietas', resto); ciclosRevisados = false; }
+    }
+    if (ciclosRevisados) return;
+    for (const r of await todos('registro_comidas')) if (r.tipo === 'ciclo') await borrar('registro_comidas', r.id);
+    ciclosRevisados = true;
+  } catch (e) { registrarError('Alimentación', 'No se pudo quitar el ciclo', String(e?.message || e)); }
+}
+
 export async function dietaActiva() {
+  await quitarCiclos();
   return (await todos('dietas')).find((d) => d.activa) || null;
 }
 
@@ -320,7 +335,6 @@ async function pintarHoy(dieta, cab) {
         return `<button data-acc="toma" data-tipo="${tipo}" data-clave="${esc(clave)}" class="${reg(tipo, clave) ? 'sel' : ''}" aria-label="${esc(s.nombre)} toma ${k + 1}">✓</button>`;
       }).join('')}</div></div></li>`).join('');
   const htmlSup = tomas(dieta.suplementos, 'suplemento');
-  const htmlCiclo = tomas(dieta.ciclo || [], 'ciclo');
 
   vista.innerHTML = `${cab}
     <div class="tarjeta">
@@ -355,8 +369,7 @@ async function pintarHoy(dieta, cab) {
         <button class="btn" data-acc="peso" style="flex:none">Guardar</button>
       </div>
     </div>
-    ${htmlSup ? `<div class="tarjeta"><h2>Suplementos</h2><ul class="lista">${htmlSup}</ul></div>` : ''}
-    ${htmlCiclo ? `<div class="tarjeta"><h2>Ciclo</h2><p class="tenue">Solo es tu registro: no se incluye en los resúmenes que compartes.</p><ul class="lista">${htmlCiclo}</ul></div>` : ''}`;
+    ${htmlSup ? `<div class="tarjeta"><h2>Suplementos</h2><ul class="lista">${htmlSup}</ul></div>` : ''}`;
 
   const comidaDe = (el) => dieta.comidas.find((c) => c.orden === Number(el.dataset.c));
   vista.onclick = async (ev) => {
@@ -474,7 +487,7 @@ async function pintarPlan(dieta, cab) {
 
   let editor = '';
   if (dieta) {
-    for (const s of [...dieta.suplementos, ...(dieta.ciclo || [])]) s.horas = horasDe(s);
+    for (const s of dieta.suplementos) s.horas = horasDe(s);
     const faltan = pendientes(dieta);
     editor = `
     <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">${esc(dieta.nombre)}</h2>${origen(dieta.origen)}</div>
@@ -500,8 +513,7 @@ async function pintarPlan(dieta, cab) {
         ${o.alimentos.map((a, k) => filaAlimento(a, `comidas.${i}.opciones.${j}.alimentos.${k}`)
           + (a.sustitutos || []).map((s, m) => `<div class="sust"><span class="tenue">o en su lugar</span>${filaAlimento(s, `comidas.${i}.opciones.${j}.alimentos.${k}.sustitutos.${m}`)}</div>`).join('')).join('')}`).join('')}
     </div>`).join('')}
-    ${dieta.suplementos.length ? `<div class="tarjeta"><h2>Suplementos</h2>${dieta.suplementos.map((s, i) => filaSup(s, `suplementos.${i}`, false)).join('')}</div>` : ''}
-    ${dieta.ciclo?.length ? `<div class="tarjeta"><h2>Ciclo</h2>${dieta.ciclo.map((s, i) => filaSup(s, `ciclo.${i}`, true)).join('')}</div>` : ''}`;
+    ${dieta.suplementos.length ? `<div class="tarjeta"><h2>Suplementos</h2>${dieta.suplementos.map((s, i) => filaSup(s, `suplementos.${i}`, false)).join('')}</div>` : ''}`;
   }
 
   vista.innerHTML = `${cab}
