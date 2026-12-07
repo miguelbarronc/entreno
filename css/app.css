@@ -277,6 +277,10 @@ input[type=range] { padding: 0; min-height: 32px; accent-color: var(--acento); }
 .comida.est-hecha { border-color: rgba(62, 207, 142, .45); }
 .comida.est-cambios { border-color: rgba(255, 204, 77, .45); }
 .comida.est-no { border-color: rgba(255, 93, 93, .45); }
+.fila.mover { margin-top: 6px; flex-wrap: nowrap; }
+.fila.mover .tenue { flex: 1; }
+.fila.tres { margin-top: 10px; flex-wrap: nowrap; }
+.fila.tres .btn { flex: 1; padding: 10px 4px; font-size: 15px; }
 .marca { margin-top: 10px; font-weight: 600; }
 .marca.hecha { color: var(--ok); }
 .marca.cambios { color: var(--alerta); }
