@@ -3,14 +3,14 @@ import { abrir, todos, guardar, contar, leerConfig, escribirConfig, normalizar, 
 import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo, estadoLocal, copiaPrevia, deshacerRestauracion } from './respaldo.js';
-import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, reiniciarEstado, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
+import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, reiniciarEstado, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir, leerModoAviso, guardarModoAviso, probarAviso } from './sesion.js';
 
 import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
 import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.8.4';
+export const VERSION = '0.8.5';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -443,6 +443,7 @@ async function catalogo() {
 async function ajustes() {
   const [alm, errores, ultimoResp, unidad, previa, sistema] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg'), copiaPrevia(), leerSistema()]);
   const sinResp = (await estadoLocal(ultimoResp)).posteriores;
+  const modoAviso = await leerModoAviso();
   // El archivo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
   let respaldo = await armarRespaldo(VERSION);
   const textoErrores = errores.slice().reverse().map((e) => `${e.fecha_hora} [${e.pantalla}] ${e.mensaje}${e.detalle ? `\n  ${e.detalle.split('\n').slice(0, 3).join('\n  ')}` : ''}`).join('\n');
@@ -454,6 +455,15 @@ async function ajustes() {
         <button data-u="kg" class="${unidad === 'kg' ? 'sel' : ''}">Kilogramos (kg)</button>
         <button data-u="lb" class="${unidad === 'lb' ? 'sel' : ''}">Libras (lb)</button>
       </div>
+    </div>
+    <div class="tarjeta"><h2>Aviso de descanso</h2>
+      <p class="tenue"><b>Fuerte:</b> suena aunque el iPhone esté en silencio o con la pantalla bloqueada, pero pausa la música de otras apps.
+      <b>Normal:</b> suena encima de tu música sin detenerla; no suena en silencio ni bloqueado. El iPhone no permite vibrar a esta app.</p>
+      <div class="unidades grande" id="aviso-pref">
+        <button data-m="fuerte" class="${modoAviso === 'fuerte' ? 'sel' : ''}">Fuerte</button>
+        <button data-m="normal" class="${modoAviso === 'normal' ? 'sel' : ''}">Normal</button>
+      </div>
+      <button class="btn sec peq" id="probar-aviso" style="margin-top:10px">Probar: suena en 5 segundos</button>
     </div>
     <div class="tarjeta"><h2>Unidad de alimentos</h2>
       <p class="tenue">Cómo ves las cantidades del plan. Solo se convierten gramos y mililitros; piezas, tazas y rebanadas se quedan igual.</p>
@@ -510,6 +520,19 @@ async function ajustes() {
     await escribirConfig('unidad_peso', u);
     aviso(u === 'lb' ? 'Capturarás en libras.' : 'Capturarás en kilogramos.');
     ajustes();
+  };
+  $('#aviso-pref').onclick = async (ev) => {
+    const m = ev.target.closest('[data-m]')?.dataset.m;
+    if (!m) return;
+    await guardarModoAviso(m);
+    aviso(m === 'fuerte' ? 'Aviso fuerte: suena en silencio y con la pantalla bloqueada.' : 'Aviso normal: no interrumpe tu música.');
+    ajustes();
+  };
+  // Sin esperas antes de probarAviso: el iPhone solo deja iniciar el sonido directo desde el toque.
+  $('#probar-aviso').onclick = () => {
+    probarAviso().then((m) => aviso(m === 'fuerte'
+      ? 'En 5 segundos suenan los pitidos. Pon el iPhone en silencio o bloquea la pantalla para comprobarlo.'
+      : 'En 5 segundos suenan los pitidos (deja la app abierta y el iPhone con sonido).'));
   };
   $('#sistema-pref').onclick = async (ev) => {
     const s = ev.target.closest('[data-s]')?.dataset.s;
@@ -593,6 +616,7 @@ async function arrancar() {
   configurarProgreso({ vista, $, esc, aviso, confirmar, ir });
   configurarAlimentacion({ vista, $, esc, aviso, confirmar, leerArchivo });
   document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => ir(b.dataset.ruta)));
+  await leerModoAviso();
   await reanudar();
   ir('inicio');
 }

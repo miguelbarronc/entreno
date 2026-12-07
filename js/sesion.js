@@ -91,6 +91,7 @@ const repsBase = (e, j) => (Array.isArray(e.reps_por_serie) ? (e.reps_por_serie[
 async function cargar(sesion) {
   const catalogo = new Map((await todos('ejercicios')).map((e) => [e.id, e]));
   const guardadas = await todosPorIndice('series', 'sesion_id', sesion.id);
+  await leerModoAviso();
   if (!UNIDADES.includes(sesion.unidad)) sesion.unidad = await leerConfig('unidad_peso', 'kg');
   const u = sesion.unidad;
   const bloques = [];
@@ -146,20 +147,26 @@ export async function pantallaSesion(sesion) {
       <div class="avance"><i id="avance-barra"></i></div>
       <p class="tenue" id="avance-texto"></p>
       ${sesion.disposicion?.frenar ? `<div class="sug mantener">🛌 Recuperación baja: ${esc(sesion.disposicion.alertas.join(', '))}. Hoy no se sugiere subir peso.</div>` : ''}
+      <div class="fila entre" style="margin-top:8px"><span class="tenue">Aviso de descanso</span>
+        <button class="btn sec peq" data-acc="modo-aviso" id="modo-aviso">${textoModoAviso()}</button></div>
       <div class="fila entre" style="margin-top:8px"><span class="tenue" id="salud-ses">${esc(textoSalud(sesion.disposicion))}</span>
         <button class="btn sec peq" id="leer-salud">Leer Salud</button></div>
       ${ctx.htmlPegarSalud || ''}
     </div>
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
+    <div id="cardio-ses"></div>
     <div class="tarjeta"><h2>Agregar al final</h2>
-      <p class="tenue">Abdomen o espalda baja solo por hoy (4 × 15-20). La rutina no cambia. El cardio se anota al tocar Terminar sesión.</p>
+      <p class="tenue">Solo por hoy; la rutina no cambia. Abdomen y espalda baja entran con 4 × 15-20.</p>
       <div class="fila">${EXTRAS_FIN.map((x, k) => `<button class="btn sec peq" data-acc="agregar-fin" data-k="${k}">+ ${esc(x.boton)}</button>`).join('')}</div>
+      <h3>Cardio</h3>
+      <div class="fila">${CARDIO.map((c, k) => `<button class="btn sec peq" data-acc="agregar-cardio" data-k="${k}">+ ${c}</button>`).join('')}</div>
     </div>
     <div class="tarjeta">
       <button class="btn ancho" id="terminar">Terminar sesión</button>
       <button class="btn sec peq" id="descartar" style="margin-top:10px">Descartar sesión</button>
     </div>`;
   S.bloques.forEach((_, i) => pintarBloque(i));
+  pintarCardio();
   pintarAvance();
 
   vista.onclick = alTocar;
@@ -312,6 +319,53 @@ async function agregarAlFinal(k) {
   ctx.aviso(`Agregado solo por hoy: ${ej.nombre}.`);
 }
 
+// ---------- cardio dentro de la sesión ----------
+// Se guarda en sesion.cardio = [{ tipo, min, inicio_at? }]. Los minutos se escriben a mano o salen del cronómetro.
+function pintarCardio() {
+  const nodo = document.getElementById('cardio-ses');
+  if (!nodo || !S?.sesion) return;
+  const lista = S.sesion.cardio || [];
+  nodo.innerHTML = lista.map((c, k) => `
+    <div class="tarjeta ej ${c.min > 0 && !c.inicio_at ? 'completo' : ''}" id="cardio-${k}">
+      <div class="ej-nombre">🏃 ${ctx.esc(c.tipo)}</div>
+      <div class="ej-detalle">Cardio · agregado solo por hoy</div>
+      ${c.inicio_at
+    ? `<div class="desc-t" id="cardio-t-${k}" style="margin:8px 0">${mmss((Date.now() - c.inicio_at) / 1000)}</div>
+         <button class="btn" data-acc="cardio-parar" data-k="${k}">■ Terminar ${ctx.esc(c.tipo.toLowerCase())}</button>`
+    : `<div class="fila" style="flex-wrap:nowrap;margin-top:8px">
+           <input type="number" inputmode="numeric" min="0" max="300" step="1" data-cardio="${k}" value="${c.min || ''}" placeholder="Minutos" aria-label="Minutos de ${ctx.esc(c.tipo)}">
+           <span class="tenue" style="flex:none">min</span>
+         </div>
+         <div class="fila" style="margin-top:8px">
+           <button class="btn sec peq" data-acc="cardio-crono" data-k="${k}">▶ Usar cronómetro</button>
+           <button class="btn sec peq" data-acc="cardio-quitar" data-k="${k}">Quitar</button>
+         </div>`}
+    </div>`).join('');
+}
+
+async function accionCardio(acc, k) {
+  const s = S.sesion;
+  s.cardio = s.cardio || [];
+  if (acc === 'agregar-cardio') {
+    const tipo = CARDIO[k];
+    if (!tipo) return;
+    const ya = s.cardio.findIndex((c) => c.tipo === tipo);
+    if (ya >= 0) { document.getElementById(`cardio-${ya}`)?.scrollIntoView({ block: 'center' }); return ctx.aviso(`${tipo} ya está en esta sesión.`, 'error'); }
+    s.cardio.push({ tipo, min: null });
+    await persistir(s);
+    pintarCardio();
+    document.getElementById(`cardio-${s.cardio.length - 1}`)?.scrollIntoView({ block: 'center' });
+    return;
+  }
+  const c = s.cardio[k];
+  if (!c) return;
+  if (acc === 'cardio-crono') { c.inicio_at = Date.now(); arrancarReloj(); }
+  if (acc === 'cardio-parar') { c.min = Math.max(1, Math.round((Date.now() - c.inicio_at) / 60000)); delete c.inicio_at; ctx.aviso(`${c.tipo}: ${c.min} min.`); }
+  if (acc === 'cardio-quitar') s.cardio.splice(k, 1);
+  await persistir(s);
+  pintarCardio();
+}
+
 // Solo se puede quitar el último agregado y si no tiene series: así no se mueven los números de los demás.
 async function quitarAgregado(i) {
   const s = S.sesion;
@@ -431,6 +485,17 @@ function alEscribir(ev) {
     if (lista) lista.innerHTML = listaCambio(i, busca.value);
     return;
   }
+  const car = ev.target.closest('[data-cardio]');
+  if (car) {
+    const c = S.sesion.cardio?.[Number(car.dataset.cardio)];
+    if (!c) return;
+    const m = Math.round(num(car.value));
+    c.min = m > 0 && m <= 300 ? m : null;
+    car.closest('.tarjeta')?.classList.toggle('completo', !!c.min);
+    clearTimeout(tGuardar);
+    tGuardar = setTimeout(() => persistir(S?.sesion).catch(() => {}), 400);
+    return;
+  }
   const el = ev.target.closest('[data-campo]');
   if (!el) return;
   const i = Number(el.dataset.i), j = Number(el.dataset.j);
@@ -452,7 +517,20 @@ async function alTocar(ev) {
       return pintarBloque(i);
     }
     const acc = el.dataset.acc;
+    if (acc === 'modo-aviso') {
+      await guardarModoAviso(modoAviso === 'fuerte' ? 'normal' : 'fuerte');
+      desbloquearAudio(); // con el modo nuevo: en «fuerte» estrena la pista dentro de este mismo toque
+      const s = S.sesion;
+      // Si hay un descanso corriendo, el cambio aplica de inmediato.
+      const falta = s.descanso_inicio_at ? s.descanso_objetivo_seg - (Date.now() - s.descanso_inicio_at) / 1000 : 0;
+      if (falta > 0.5) programarPista(falta);
+      el.textContent = textoModoAviso();
+      return ctx.aviso(modoAviso === 'fuerte'
+        ? 'Aviso fuerte: suena en silencio y con la pantalla bloqueada, pero pausa tu música.'
+        : 'Aviso normal: no interrumpe tu música; no suena en silencio ni bloqueado.');
+    }
     if (acc === 'agregar-fin') return agregarAlFinal(Number(el.dataset.k));
+    if (acc === 'agregar-cardio' || acc?.startsWith('cardio-')) return accionCardio(acc, Number(el.dataset.k));
     if (acc === 'quitar-fin') return quitarAgregado(i);
     if (acc === 'cambiar' || acc === 'no-cambiar') { b.cambiando = acc === 'cambiar'; return pintarBloque(i); }
     if (acc === 'original') return volverAlOriginal(i);
@@ -543,12 +621,14 @@ async function completar(i, j) {
 // Se guarda la HORA de inicio, no un contador: si iOS congela la app, al volver el tiempo es exacto.
 async function iniciarDescanso(seg, ejercicioId) {
   Object.assign(S.sesion, { descanso_inicio_at: Date.now(), descanso_objetivo_seg: seg, descanso_ejercicio_id: ejercicioId, descanso_avisado: false });
+  programarPista(seg); // sin esperar: el reloj no depende del sonido
   await persistir(S.sesion);
   arrancarReloj();
   actualizar();
 }
 
 async function terminarDescanso() {
+  pararPista();
   Object.assign(S.sesion, { descanso_inicio_at: null, descanso_objetivo_seg: null, descanso_ejercicio_id: null, descanso_avisado: false });
   await persistir(S.sesion);
   actualizar();
@@ -571,6 +651,9 @@ function barra() {
       if (d === 'fin') return terminarDescanso();
       S.sesion.descanso_objetivo_seg = Math.max(0, S.sesion.descanso_objetivo_seg + Number(d));
       if (Number(d) > 0) S.sesion.descanso_avisado = false;
+      // Cambió la duración: la pista se vuelve a armar con lo que falta.
+      const falta = S.sesion.descanso_objetivo_seg - (Date.now() - S.sesion.descanso_inicio_at) / 1000;
+      if (falta > 0.5) programarPista(falta); else if (!S.sesion.descanso_avisado) pararPista();
       await persistir(S.sesion);
       actualizar();
     };
@@ -594,6 +677,10 @@ function actualizar() {
   const s = S.sesion;
   const cron = document.getElementById('cron');
   if (cron) cron.textContent = mmss((Date.now() - new Date(s.inicio_at).getTime()) / 1000);
+  (s.cardio || []).forEach((c, k) => {
+    const t = c.inicio_at && document.getElementById(`cardio-t-${k}`);
+    if (t) t.textContent = mmss((Date.now() - c.inicio_at) / 1000);
+  });
 
   const el = barra();
   if (!s.descanso_inicio_at) {
@@ -621,19 +708,111 @@ function actualizar() {
     if (!s.descanso_avisado) {
       s.descanso_avisado = true;
       persistir(s).catch(() => {});
-      if (document.visibilityState === 'visible') sonar();
+      // En modo fuerte los pitidos ya vienen en la pista; el pitido normal queda de respaldo si la pista no arrancó.
+      if (document.visibilityState === 'visible' && !pistaSonando) sonar();
     }
   }
 }
 
 // ---------- sonido y pantalla encendida ----------
+// Dos modos (Ajustes → Aviso de descanso):
+//  · «fuerte»: el descanso se reproduce como una pista de audio (silencio + pitidos al final). Así el iPhone la trata
+//    como música: suena con el interruptor en silencio y con la pantalla bloqueada. A cambio, pausa la música de otras apps.
+//  · «normal»: pitidos encima de tu música, sin detenerla; no suenan en modo silencio ni con la pantalla bloqueada.
+// El iPhone no deja vibrar a las apps web en ningún modo.
+let modoAviso = 'fuerte';
+let pista = null;        // <audio> reutilizable; se desbloquea con el primer toque
+let pistaUrl = null;
+let pistaSonando = false; // la pista del descanso actual arrancó bien (si no, se usa el pitido normal)
+
+export async function leerModoAviso() { modoAviso = (await leerConfig('aviso_descanso', 'fuerte')) === 'normal' ? 'normal' : 'fuerte'; return modoAviso; }
+export async function guardarModoAviso(m) { modoAviso = m === 'normal' ? 'normal' : 'fuerte'; await escribirConfig('aviso_descanso', modoAviso); pararPista(); }
+
+// WAV mono de 8 kHz y 8 bits: `seg` segundos de silencio y luego dos tandas de tres pitidos.
+function wavDescanso(seg, conPitidos = true) {
+  const FR = 8000;
+  const pitidos = conPitidos ? [[0, 880], [0.28, 880], [0.56, 1320], [1.2, 880], [1.48, 880], [1.76, 1320]] : [];
+  const n0 = Math.max(0, Math.round(seg * FR));
+  const n = n0 + Math.round(2.4 * FR);
+  const buf = new Uint8Array(44 + n);
+  const v = new DataView(buf.buffer);
+  const txt = (pos, s) => { for (let k = 0; k < s.length; k++) buf[pos + k] = s.charCodeAt(k); };
+  txt(0, 'RIFF'); v.setUint32(4, 36 + n, true); txt(8, 'WAVE'); txt(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, FR, true); v.setUint32(28, FR, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  txt(36, 'data'); v.setUint32(40, n, true);
+  buf.fill(128, 44);
+  for (const [ini, hz] of pitidos) {
+    const dur = Math.round(0.22 * FR);
+    const base = 44 + n0 + Math.round(ini * FR);
+    for (let k = 0; k < dur; k++) {
+      const env = Math.min(1, k / 80, (dur - k) / 80); // entrada y salida suaves, sin chasquido
+      buf[base + k] = 128 + Math.round(115 * env * Math.sin((2 * Math.PI * hz * k) / FR));
+    }
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function ponerPista(blob) {
+  if (pistaUrl) URL.revokeObjectURL(pistaUrl);
+  pistaUrl = URL.createObjectURL(blob);
+  pista.src = pistaUrl;
+  return pista.play();
+}
+
+function pararPista() {
+  pistaSonando = false;
+  try { if (pista) { pista.pause(); pista.removeAttribute('src'); pista.load(); } } catch (_) { /* nada */ }
+  if (pistaUrl) { URL.revokeObjectURL(pistaUrl); pistaUrl = null; }
+}
+
+// Programa (o reprograma) los pitidos para dentro de `seg` segundos. Devuelve si la pista arrancó.
+async function programarPista(seg) {
+  pistaSonando = false;
+  if (modoAviso !== 'fuerte' || !pista) return false;
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    if ('mediaSession' in navigator && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: 'Descanso', artist: 'Entreno' });
+    await ponerPista(wavDescanso(seg));
+    pistaSonando = true;
+  } catch (e) {
+    // AbortError: llegó otra pista antes de que esta arrancara (por ejemplo, al tocar +15 s). No es una falla.
+    if (e.name !== 'AbortError') registrarError('sonido', `No se pudo iniciar la pista de descanso: ${e.message}`);
+  }
+  return pistaSonando;
+}
+
 function desbloquearAudio() {
   try {
     // "transient": suena encima de tu música bajándole el volumen un momento, sin detenerla.
-    if (navigator.audioSession) navigator.audioSession.type = 'transient';
+    if (navigator.audioSession) navigator.audioSession.type = modoAviso === 'fuerte' ? 'playback' : 'transient';
     if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
     if (audio.state === 'suspended') audio.resume();
+    // iOS solo deja sonar un <audio> que ya se reprodujo dentro de un toque: se «estrena» aquí con silencio.
+    if (modoAviso === 'fuerte' && !pista) {
+      pista = new Audio();
+      pista.preload = 'auto';
+      pista.setAttribute('playsinline', '');
+      pista.addEventListener('ended', () => { pistaSonando = false; });
+      ponerPista(wavDescanso(0, false)).catch(() => {});
+    }
   } catch (_) { /* sin audio: queda el aviso visual */ }
+}
+
+const textoModoAviso = () => (modoAviso === 'fuerte' ? '🔔 Fuerte' : '🎵 Normal');
+
+// Para las pruebas automáticas y el diagnóstico.
+export const estadoAviso = () => ({ modo: modoAviso, hayPista: !!pista, sonando: pistaSonando, pausada: pista ? pista.paused : null,
+  duracion: pista && Number.isFinite(pista.duration) ? Math.round(pista.duration * 10) / 10 : null });
+
+// Ajustes → Probar: pitidos en 5 s, para comprobarlo con el teléfono en silencio o bloqueado.
+export async function probarAviso() {
+  desbloquearAudio();
+  if (modoAviso === 'fuerte') {
+    if (await programarPista(5)) return 'fuerte';
+  }
+  setTimeout(sonar, 5000);
+  return 'normal';
 }
 
 function sonar() {
@@ -680,7 +859,7 @@ document.addEventListener('visibilitychange', () => {
   if (s.descanso_inicio_at && !s.descanso_avisado && (Date.now() - s.descanso_inicio_at) / 1000 >= s.descanso_objetivo_seg) {
     s.descanso_avisado = true;
     persistir(s).catch(() => {});
-    sonar();
+    if (!pistaSonando && (!pista || pista.paused)) sonar();
   }
   actualizar();
 });
@@ -723,6 +902,12 @@ async function pantallaTerminar() {
     return;
   }
   const records = await recordsDeSesion();
+  // Si quedó un cronómetro de cardio corriendo, se cierra aquí con el tiempo que lleva.
+  for (const c of S.sesion.cardio || []) {
+    if (c.inicio_at) { c.min = Math.max(1, Math.round((Date.now() - c.inicio_at) / 60000)); delete c.inicio_at; }
+  }
+  await persistir(S.sesion);
+  const minDe = (tipo) => (S.sesion.cardio || []).find((c) => c.tipo === tipo)?.min || '';
   vista.onclick = null;
   vista.oninput = null;
   ctx.$('#titulo').textContent = 'Terminar sesión';
@@ -736,9 +921,9 @@ async function pantallaTerminar() {
       ${records.length ? `<h3>🏆 Récords de hoy</h3><ul>${records.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="tenue">Sin récords nuevos hoy.</p>'}
     </div>
     <div class="tarjeta"><h2>Cardio</h2>
-      <p class="tenue">Minutos que hiciste hoy. Deja vacío lo que no hiciste.</p>
+      <p class="tenue">Minutos que hiciste hoy. Lo que anotaste en la sesión ya aparece aquí; puedes corregirlo. Deja vacío lo que no hiciste.</p>
       ${CARDIO.map((c, k) => `<div class="ali-fila" style="margin-top:8px"><label for="t-cardio-${k}" style="margin:0;font-size:16px;color:var(--texto)">${c}</label>
-        <div class="fila" style="flex-wrap:nowrap;flex:none"><input type="number" inputmode="numeric" min="0" max="300" step="1" id="t-cardio-${k}" style="width:90px;text-align:center" placeholder="0"><span class="tenue">min</span></div></div>`).join('')}
+        <div class="fila" style="flex-wrap:nowrap;flex:none"><input type="number" inputmode="numeric" min="0" max="300" step="1" id="t-cardio-${k}" style="width:90px;text-align:center" placeholder="0" value="${minDe(c)}"><span class="tenue">min</span></div></div>`).join('')}
     </div>
     <div class="tarjeta"><h2>Notas</h2>
       <textarea id="t-notas" rows="3" placeholder="Cómo te sentiste, técnica, ajustes para la próxima"></textarea>
@@ -905,6 +1090,7 @@ async function pantallaGuardada(sesionId) {
 
 function cerrar() {
   clearTimeout(tGuardar);
+  pararPista();
   pararReloj();
   soltarPantalla();
   if (ctx?.vista) { ctx.vista.onclick = null; ctx.vista.oninput = null; }
