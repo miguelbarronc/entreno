@@ -264,7 +264,11 @@ async function cuerpo(cont, d) {
   const desde = new Date(); desde.setDate(desde.getDate() - 90);
   const serie = (tipo, conv = (v) => v) => d.salud.filter((r) => r.tipo === tipo && new Date(`${r.fecha}T12:00:00`) >= desde)
     .map((r) => ({ x: new Date(`${r.fecha}T12:00:00`), y: conv(r.valor) })).sort((a, b) => a.x - b.x);
-  const peso = serie('peso_kg', (v) => deKg(v, d.u));
+  // Peso: el de Apple Salud y el que capturas a mano en Dieta. Si un día hay los dos, se usa el de Salud.
+  const conSalud = new Set(d.salud.filter((r) => r.tipo === 'peso_kg').map((r) => r.fecha));
+  const aMano = (await todos('medidas')).filter((m) => m.tipo === 'peso_kg' && !conSalud.has(m.fecha) && new Date(`${m.fecha}T12:00:00`) >= desde)
+    .map((m) => ({ x: new Date(`${m.fecha}T12:00:00`), y: m.unidad === d.u && m.peso_ingresado != null ? m.peso_ingresado : deKg(m.valor, d.u) }));
+  const peso = [...serie('peso_kg', (v) => deKg(v, d.u)), ...aMano].sort((a, b) => a.x - b.x);
   // Promedio móvil de 7 días del peso: más fiel que el dato diario.
   const movil = peso.map((p, i) => {
     const ventana = peso.filter((q) => q.x <= p.x && q.x > new Date(p.x.getTime() - 7 * 86400000));
@@ -273,7 +277,7 @@ async function cuerpo(cont, d) {
   cont.innerHTML = `<div class="tarjeta"><h2>Peso corporal</h2><div id="g-peso"></div></div>
     <div class="tarjeta"><h2>Sueño</h2><div id="g-sueno"></div></div>
     <div class="tarjeta"><h2>VFC</h2><div id="g-vfc"></div></div>
-    <p class="tenue">Últimos 90 días, desde Apple Salud (Inicio → Leer Salud).</p>`;
+    <p class="tenue">Últimos 90 días, desde Apple Salud (Inicio → Leer Salud). El peso incluye el que capturas a mano en Dieta.</p>`;
   lineas(cont.querySelector('#g-peso'), {
     unidad: d.u, titulo: 'Peso corporal',
     series: peso.length ? [

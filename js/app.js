@@ -8,9 +8,9 @@ import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, rei
 import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
 import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
-import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema } from './alimentacion.js';
+import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -195,7 +195,7 @@ async function inicio() {
   }
 
   const disp = await disposicion();
-  const htmlSalud = tarjetaSalud(disp);
+  const htmlSalud = tarjetaSalud(disp) + await tarjetaSiguienteComida(esc);
 
   const dias = diasDesde(ultimoResp);
   // Sesiones terminadas que todavía no están en ningún respaldo: es lo que se perdería si falla el teléfono.

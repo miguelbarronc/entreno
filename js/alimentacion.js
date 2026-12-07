@@ -143,6 +143,77 @@ async function registroDe(fecha, dietaId) {
   return (await todosPorIndice('registro_comidas', 'fecha', fecha)).filter((r) => r.dieta_id === dietaId);
 }
 
+const LB = 0.45359237;
+
+// Orden de las comidas en un día: el del plan, salvo que ese día lo hayas cambiado.
+export function ordenDelDia(dieta, registros) {
+  const base = dieta.comidas.map((c) => c.orden);
+  const guardado = registros.find((r) => r.tipo === 'orden')?.valor || [];
+  const orden = guardado.filter((o) => base.includes(o));
+  for (const o of base) if (!orden.includes(o)) orden.push(o);
+  return { orden, cambiado: orden.some((o, i) => o !== base[i]) };
+}
+
+// ---------- recordatorios: archivo .ics para Google Calendar ----------
+// La app web no puede programar avisos; el calendario sí. Un evento diario por comida (y por suplemento con hora).
+const escICS = (s) => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+export function armarICS(dieta) {
+  const zona = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Mexico_City';
+  const hoy = hoyLocal();
+  const inicio = (dieta.vigente_desde && dieta.vigente_desde > hoy ? dieta.vigente_desde : hoy).replaceAll('-', '');
+  const utc = (d) => d.toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+  const hasta = dieta.vigente_hasta ? `;UNTIL=${utc(new Date(`${dieta.vigente_hasta}T23:59:59`))}` : '';
+  const sello = utc(new Date());
+  const eventos = [];
+  const evento = (uid, hora, titulo, detalle) => eventos.push(['BEGIN:VEVENT', `UID:entreno-plan${dieta.id}-${uid}@entreno`, `DTSTAMP:${sello}`,
+    `DTSTART;TZID=${zona}:${inicio}T${hora.replace(':', '')}00`, 'DURATION:PT15M', `RRULE:FREQ=DAILY${hasta}`,
+    `SUMMARY:${escICS(titulo)}`, `DESCRIPTION:${escICS(detalle)}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escICS(titulo)}`, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT'].join('\r\n'));
+  let sinHora = 0;
+  dieta.comidas.forEach((c, i) => {
+    if (!c.hora) { sinHora++; return; }
+    const detalle = c.opciones.map((o) => (c.opciones.length > 1 ? `Opción ${o.opcion}:\n` : '') + o.alimentos.map((a) => `• ${a.alimento}: ${textoCantidad(a)}`).join('\n')).join('\n\n');
+    evento(`comida${i + 1}`, c.hora, `🍽 ${i + 1}.ª comida${c.momento_entreno ? ` (${MOMENTOS[c.momento_entreno].toLowerCase()})` : ''} · ${c.nombre}`, `${detalle}\n\nMárcala en Entreno → Dieta.`);
+  });
+  dieta.suplementos.forEach((s, i) => {
+    if (s.hora) evento(`sup${i + 1}`, s.hora, `💊 ${s.nombre}${s.cantidad !== null ? ` ${numero(Number(s.cantidad))} ${s.unidad}` : ''}`, s.momento || '');
+  });
+  const texto = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Entreno//Alimentacion//ES', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', `X-WR-CALNAME:${escICS(dieta.nombre)}`, ...eventos, 'END:VCALENDAR'].join('\r\n') + '\r\n';
+  return { archivo: new File([texto], `comidas_${hoy}.ics`, { type: 'text/calendar' }), texto, eventos: eventos.length, sinHora };
+}
+
+async function entregarArchivo(archivo) {
+  const tactil = navigator.maxTouchPoints > 0;
+  if (tactil && navigator.canShare && navigator.canShare({ files: [archivo] })) {
+    try { await navigator.share({ files: [archivo], title: archivo.name }); } catch (e) { if (e.name === 'AbortError') return false; throw e; }
+    return true;
+  }
+  const url = URL.createObjectURL(archivo);
+  const a = document.createElement('a');
+  a.href = url; a.download = archivo.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return true;
+}
+
+// Tarjeta de Inicio: la siguiente comida de hoy sin marcar.
+export async function tarjetaSiguienteComida(esc) {
+  const dieta = await dietaActiva();
+  if (!dieta) return '';
+  const registros = await registroDe(hoyLocal(), dieta.id);
+  const { orden } = ordenDelDia(dieta, registros);
+  const marcadas = new Set(registros.filter((r) => r.tipo === 'comida').map((r) => r.clave));
+  const pos = orden.findIndex((o) => !marcadas.has(o));
+  const ap = apego(dieta, registros);
+  if (pos < 0) return `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Comidas de hoy</h2><span class="tenue">${ap.pct}% de apego</span></div>
+      <div class="sug subir">✓ Ya marcaste las ${ap.total} comidas.</div></div>`;
+  const c = dieta.comidas.find((x) => x.orden === orden[pos]);
+  const lugar = dieta.comidas[pos];
+  const tarde = lugar.hora && lugar.hora < horaAhora();
+  return `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Siguiente comida</h2><span class="tenue">${ap.hechas + ap.cambios} de ${ap.total} hoy</span></div>
+      <div class="sug ${tarde ? 'bajar' : 'reps'}"><b>${esc(c.nombre)}</b>${lugar.hora ? ` · ${esc(lugar.hora)}` : ''}${lugar.momento_entreno ? ` · ${MOMENTOS[lugar.momento_entreno].toLowerCase()}` : ''}${tarde ? ' · ya pasó la hora' : ''}</div>
+      <button class="btn sec peq" data-ir="dieta" style="margin-top:8px">Abrir Dieta</button></div>`;
+}
+
 // Apego del día: comida hecha = 1, hecha con cambios = 0.5, no hecha o sin marcar = 0.
 export function apego(dieta, registros) {
   const comidas = registros.filter((r) => r.tipo === 'comida');
@@ -192,13 +263,31 @@ async function pintarHoy(dieta, cab) {
   const ap = apego(dieta, registros);
   const faltan = pendientes(dieta).length;
 
-  const comidas = dieta.comidas.map((c) => {
+  // Orden del día: puedes empezar por otra comida. La hora y el pre/post-entreno son del lugar (1.ª, 2.ª…), no de la comida.
+  const { orden, cambiado } = ordenDelDia(dieta, registros);
+  const lugarDe = (c) => dieta.comidas[orden.indexOf(c.orden)] || c;
+  const agua = reg('agua', 'agua')?.ml || 0;
+  const metaAgua = Number(dieta.objetivos?.agua_ml) || 0;
+  const [uPeso, medidasDia, medidasTodas] = await Promise.all([leerConfig('unidad_peso', 'kg'), todosPorIndice('medidas', 'fecha', fecha), todos('medidas')]);
+  const pesoDia = medidasDia.find((m) => m.tipo === 'peso_kg');
+  const pesoPrevio = medidasTodas.filter((m) => m.tipo === 'peso_kg' && m.fecha < fecha).sort((a, b) => a.fecha.localeCompare(b.fecha)).at(-1);
+  const pesoTxt = (m) => (m.unidad === uPeso && m.peso_ingresado != null ? m.peso_ingresado : Math.round((uPeso === 'lb' ? m.valor / LB : m.valor) * 10) / 10);
+  const aguaTxt = (ml) => (sistema === 'eeuu' ? `${Math.round(ml / 29.5735)} oz` : `${ml} ml`);
+
+  const comidas = orden.map((o, pos) => {
+    const c = dieta.comidas.find((x) => x.orden === o);
+    const lugar = dieta.comidas[pos];
     const r = reg('comida', c.orden);
     const op = r?.opcion || opcionSel[`${fecha}|${c.orden}`] || c.opciones[0].opcion;
     const opcion = c.opciones.find((o) => o.opcion === op) || c.opciones[0];
     return `<div class="tarjeta comida ${r ? `est-${r.estado}` : ''}" id="comida-${c.orden}">
       <div class="fila entre"><h2 style="margin:0">${esc(c.nombre)}</h2>
-        <span class="tenue">${c.hora ? esc(c.hora) : 'sin hora'}${c.momento_entreno ? ` · ${MOMENTOS[c.momento_entreno].toLowerCase()}` : ''}</span></div>
+        <span class="tenue">${lugar.hora ? esc(lugar.hora) : 'sin hora'}${lugar.momento_entreno ? ` · ${MOMENTOS[lugar.momento_entreno].toLowerCase()}` : ''}</span></div>
+      <div class="fila mover">
+        <span class="tenue">${pos + 1}.ª del día</span>
+        <button class="btn sec peq" data-acc="subir" data-c="${c.orden}" ${pos === 0 ? 'disabled' : ''} aria-label="Mover ${esc(c.nombre)} antes">▲ Antes</button>
+        <button class="btn sec peq" data-acc="bajar" data-c="${c.orden}" ${pos === orden.length - 1 ? 'disabled' : ''} aria-label="Mover ${esc(c.nombre)} después">▼ Después</button>
+      </div>
       ${c.opciones.length > 1 ? `<div class="unidades" style="margin-top:8px">${c.opciones.map((o) => `<button data-acc="opcion" data-c="${c.orden}" data-o="${esc(o.opcion)}" class="${o.opcion === opcion.opcion ? 'sel' : ''}" ${r ? 'disabled' : ''}>Opción ${esc(o.opcion)}</button>`).join('')}</div>` : ''}
       <ul class="lista">${opcion.alimentos.map((a) => htmlAlimento(a, sistema, esc)).join('')}</ul>
       ${r ? `<div class="marca ${r.estado}">${ESTADOS[r.estado]}${r.estado !== 'no' && r.hora_real ? ` · ${esc(r.hora_real)}` : ''}</div>
@@ -238,8 +327,25 @@ async function pintarHoy(dieta, cab) {
       </div>
       <p class="tenue" style="margin:0">${esc(dieta.nombre)}</p>
       ${faltan ? `<div class="sug mantener">Faltan ${faltan} dato${faltan === 1 ? '' : 's'} del plan (horas o cantidades). <button class="btn peq" data-pest="plan" style="margin-top:6px">Completar en Plan</button></div>` : ''}
+      ${cambiado ? `<div class="sug reps">Cambiaste el orden de ${esHoy ? 'hoy' : 'este día'}. <button class="btn sec peq" data-acc="orden-plan" style="margin-top:6px">Volver al orden del plan</button></div>` : ''}
     </div>
     ${comidas}
+    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Agua</h2>
+        <span class="tenue" id="agua-txt">${aguaTxt(agua)}${metaAgua ? ` de ${aguaTxt(metaAgua)}` : ''}</span></div>
+      ${metaAgua ? `<div class="avance"><i style="width:${Math.min(100, Math.round((agua / metaAgua) * 100))}%"></i></div>` : '<p class="tenue" style="margin:4px 0 0">Sin meta: ponla en Plan → Meta de agua.</p>'}
+      <div class="fila tres">
+        <button class="btn sec" data-acc="agua" data-ml="250">+ 250 ml</button>
+        <button class="btn sec" data-acc="agua" data-ml="500">+ 500 ml</button>
+        <button class="btn sec" data-acc="agua" data-ml="-250" ${agua ? '' : 'disabled'}>− 250</button>
+      </div>
+    </div>
+    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Peso corporal</h2>
+        <span class="tenue">${pesoPrevio ? `Anterior: ${pesoTxt(pesoPrevio)} ${uPeso} (${esc(pesoPrevio.fecha.slice(8))}/${esc(pesoPrevio.fecha.slice(5, 7))})` : ''}</span></div>
+      <div class="fila" style="flex-wrap:nowrap;margin-top:8px">
+        <input type="number" inputmode="decimal" step="any" min="0" id="peso-dia" value="${pesoDia ? pesoTxt(pesoDia) : ''}" placeholder="Peso de ${esHoy ? 'hoy' : 'ese día'} en ${uPeso}" aria-label="Peso corporal en ${uPeso}">
+        <button class="btn" data-acc="peso" style="flex:none">Guardar</button>
+      </div>
+    </div>
     ${htmlSup ? `<div class="tarjeta"><h2>Suplementos</h2><ul class="lista">${htmlSup}</ul></div>` : ''}
     ${htmlCiclo ? `<div class="tarjeta"><h2>Ciclo</h2><p class="tenue">Solo es tu registro: no se incluye en los resúmenes que compartes.</p><ul class="lista">${htmlCiclo}</ul></div>` : ''}`;
 
@@ -264,13 +370,44 @@ async function pintarHoy(dieta, cab) {
         b.classList.toggle('sel');
         return;
       }
+      if (acc === 'orden-plan') { await desmarcar(dieta, fecha, 'orden', 'orden'); return pantallaAlimentacion(); }
+      if (acc === 'agua') {
+        const ml = Math.max(0, agua + Number(b.dataset.ml));
+        if (ml) await marcar(dieta, fecha, 'agua', 'agua', { ml }); else await desmarcar(dieta, fecha, 'agua', 'agua');
+        return pantallaAlimentacion();
+      }
+      if (acc === 'peso') {
+        const txt = ctx.$('#peso-dia').value.trim().replace(',', '.');
+        if (txt === '') {
+          if (pesoDia) { await borrar('medidas', pesoDia.id); ctx.aviso('Peso borrado.'); return pantallaAlimentacion(); }
+          return ctx.aviso('Escribe tu peso.', 'error');
+        }
+        const v = Number(txt);
+        if (!(v > 20 && v < 700)) return ctx.aviso('Revisa el peso: no parece válido.', 'error');
+        await guardar('medidas', { ...(pesoDia || {}), fecha, tipo: 'peso_kg', valor: Math.round((uPeso === 'lb' ? v * LB : v) * 100) / 100,
+          peso_ingresado: v, unidad: uPeso, fuente: 'manual', capturado_at: new Date().toISOString() });
+        ctx.aviso(`Peso guardado: ${v} ${uPeso}.`);
+        return pantallaAlimentacion();
+      }
       const c = comidaDe(b);
       if (!c) return;
+      if (acc === 'subir' || acc === 'bajar') {
+        const i = orden.indexOf(c.orden);
+        const j = acc === 'subir' ? i - 1 : i + 1;
+        if (j < 0 || j >= orden.length) return;
+        const nuevo = orden.slice();
+        [nuevo[i], nuevo[j]] = [nuevo[j], nuevo[i]];
+        const igualAlPlan = nuevo.every((o, k) => o === dieta.comidas[k].orden);
+        if (igualAlPlan) await desmarcar(dieta, fecha, 'orden', 'orden'); else await marcar(dieta, fecha, 'orden', 'orden', { valor: nuevo });
+        await pantallaAlimentacion();
+        document.getElementById(`comida-${c.orden}`)?.scrollIntoView({ block: 'center' });
+        return;
+      }
       if (acc === 'deshacer') { await desmarcar(dieta, fecha, 'comida', c.orden); return pantallaAlimentacion(); }
       if (['hecha', 'cambios', 'no'].includes(acc)) {
         const op = opcionSel[`${fecha}|${c.orden}`] || c.opciones[0].opcion;
         // En un día pasado no se inventa la hora: se toma la del plan y la puedes corregir.
-        await marcar(dieta, fecha, 'comida', c.orden, { estado: acc, opcion: op, nombre: c.nombre, hora_plan: c.hora || null, hora_real: acc === 'no' ? null : (esHoy ? horaAhora() : c.hora || null), nota: '' });
+        await marcar(dieta, fecha, 'comida', c.orden, { estado: acc, opcion: op, nombre: c.nombre, lugar: orden.indexOf(c.orden) + 1, hora_plan: lugarDe(c).hora || null, momento_entreno: lugarDe(c).momento_entreno || null, hora_real: acc === 'no' ? null : (esHoy ? horaAhora() : lugarDe(c).hora || null), nota: '' });
         await pantallaAlimentacion();
         if (acc === 'cambios') ctx.$(`#nota-${c.orden}`)?.focus();
       }
@@ -334,7 +471,13 @@ async function pintarPlan(dieta, cab) {
       <div class="plan-campos">
         <label>Vigente desde<input type="date" data-ruta="vigente_desde" value="${esc(dieta.vigente_desde || '')}"></label>
         <label>Vigente hasta<input type="date" data-ruta="vigente_hasta" value="${esc(dieta.vigente_hasta || '')}"></label>
+        <label>Meta de agua (ml al día)<input type="number" inputmode="numeric" step="50" min="0" data-ruta="objetivos.agua_ml" value="${dieta.objetivos?.agua_ml ?? ''}" placeholder="Ej. 3000"></label>
       </div>
+    </div>
+    <div class="tarjeta"><h2>Recordatorios en Google Calendar</h2>
+      <p class="tenue">La app no puede avisarte sola. Este archivo crea un evento diario con aviso por cada comida con hora${dieta.vigente_hasta ? `, hasta el ${esc(dieta.vigente_hasta)}` : ''}. Si cambias las horas, genera otro: reemplaza a los anteriores.</p>
+      <button class="btn ancho" data-acc="ics">Crear archivo de recordatorios</button>
+      <p class="tenue" style="margin-bottom:0">Guárdalo en Google Drive → ENTRENAMIENTO → DIETAS. Se importa desde la PC en Google Calendar → Configuración → Importar y exportar.</p>
     </div>
     ${dieta.comidas.map((c, i) => `<div class="tarjeta"><h2>${esc(c.nombre)}</h2>
       <div class="plan-campos ${c.hora ? '' : 'pend'}">
@@ -379,6 +522,13 @@ async function pintarPlan(dieta, cab) {
     const b = ev.target.closest('[data-acc]');
     if (!b) return;
     try {
+      if (b.dataset.acc === 'ics' && dieta) {
+        // Se arma sin esperas antes de compartir: iOS solo abre Compartir si viene directo del toque.
+        const r = armarICS(dieta);
+        if (!r.eventos) return ctx.aviso('Primero pon la hora de tus comidas.', 'error');
+        if (await entregarArchivo(r.archivo)) ctx.aviso(`Archivo con ${r.eventos} recordatorios diarios${r.sinHora ? ` (${r.sinHora} comidas sin hora quedaron fuera)` : ''}.`);
+        return;
+      }
       if (b.dataset.acc === 'usar') {
         const d = dietas.find((x) => x.id === Number(b.dataset.id));
         if (await ctx.confirmar(`¿Usar "${d.nombre}"? El registro de los días anteriores se conserva.`, 'Usar')) {
@@ -409,6 +559,7 @@ async function pintarPlan(dieta, cab) {
         v = v === '' ? null : Number(v.replace(',', '.'));
         if (v !== null && !(v >= 0)) { ctx.aviso('Escribe un número válido.', 'error'); return; }
         if (campo === 'veces_al_dia') v = Math.min(6, Math.max(1, Math.round(v || 1)));
+        if (campo === 'agua_ml' && !dieta.objetivos) dieta.objetivos = {};
       } else if (v === '') v = null;
       obj[campo] = v;
       // Al corregir un dato a mano, deja de estar en duda.
