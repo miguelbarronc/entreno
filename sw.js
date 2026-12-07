@@ -1,6 +1,6 @@
 // Guarda la app en el iPhone para que abra sin internet en el gimnasio.
 // Al publicar cambios, sube VERSION para que el iPhone descargue la nueva.
-const VERSION = '0.8.1';
+const VERSION = '0.8.2';
 const CACHE = `entreno-${VERSION}`;
 const ARCHIVOS = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
