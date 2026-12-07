@@ -152,7 +152,7 @@ export async function pantallaSesion(sesion) {
     </div>
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
     <div class="tarjeta"><h2>Agregar al final</h2>
-      <p class="tenue">Abdomen o espalda baja solo por hoy (3 × 15-20). La rutina no cambia. El cardio se anota al tocar Terminar sesión.</p>
+      <p class="tenue">Abdomen o espalda baja solo por hoy (4 × 15-20). La rutina no cambia. El cardio se anota al tocar Terminar sesión.</p>
       <div class="fila">${EXTRAS_FIN.map((x, k) => `<button class="btn sec peq" data-acc="agregar-fin" data-k="${k}">+ ${esc(x.boton)}</button>`).join('')}</div>
     </div>
     <div class="tarjeta">
@@ -304,7 +304,7 @@ async function agregarAlFinal(k) {
   }
   if (s.plan.some((p) => p.ejercicio_id === ej.id && !p.calentamiento)) return ctx.aviso(`${ej.nombre} ya está en esta sesión.`, 'error');
   // Copia nueva del plan: el de la rutina guardada no se toca.
-  s.plan = [...s.plan, { orden: s.plan.length + 1, nombre: ej.nombre, grupo: ej.grupo || x.grupo, series: 3, reps_min: 15, reps_max: 20,
+  s.plan = [...s.plan, { orden: s.plan.length + 1, nombre: ej.nombre, grupo: ej.grupo || x.grupo, series: 4, reps_min: 15, reps_max: 20,
     ejercicio_id: ej.id, descanso_seg: 60, agregado: true }];
   await persistir(s);
   await pantallaSesion(s);
