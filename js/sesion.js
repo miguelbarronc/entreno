@@ -151,6 +151,10 @@ export async function pantallaSesion(sesion) {
       ${ctx.htmlPegarSalud || ''}
     </div>
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
+    <div class="tarjeta"><h2>Agregar al final</h2>
+      <p class="tenue">Abdomen o espalda baja solo por hoy (3 × 15-20). La rutina no cambia. El cardio se anota al tocar Terminar sesión.</p>
+      <div class="fila">${EXTRAS_FIN.map((x, k) => `<button class="btn sec peq" data-acc="agregar-fin" data-k="${k}">+ ${esc(x.boton)}</button>`).join('')}</div>
+    </div>
     <div class="tarjeta">
       <button class="btn ancho" id="terminar">Terminar sesión</button>
       <button class="btn sec peq" id="descartar" style="margin-top:10px">Descartar sesión</button>
@@ -253,6 +257,7 @@ function pintarBloque(i) {
       <div class="ej-nombre">${esc(e.nombre)}</div>
       <div class="ej-detalle">${textoEsquema(e)}${e.unilateral === true ? ' · por lado' : ''} · descanso ${e.descanso_seg >= 120 ? '2 min' : `${e.descanso_seg || 90} s`}${e.biserie ? ` · biserie ${esc(e.biserie)}` : ''}</div>
       ${e.sustituye ? `<div class="ej-detalle">🔁 Solo por hoy, en lugar de <b>${esc(e.sustituye.nombre)}</b></div>` : ''}
+      ${e.agregado ? '<div class="ej-detalle">➕ Agregado solo por hoy</div>' : ''}
       ${e.notas ? `<div class="ej-detalle">📝 ${esc(e.notas)}</div>` : ''}
       ${e.alternativa ? `<div class="ej-detalle">↔ ${esc(e.alternativa)}</div>` : ''}
       <div class="ej-detalle ultima">${ult}</div>
@@ -262,6 +267,7 @@ function pintarBloque(i) {
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
         ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="cambiar" data-i="${i}">Cambiar por hoy</button>` : ''}
         ${hechas === 0 && e.sustituye && !b.cambiando ? `<button class="btn sec peq" data-acc="original" data-i="${i}">Volver al original</button>` : ''}
+        ${hechas === 0 && e.agregado && i === S.sesion.plan.length - 1 ? `<button class="btn sec peq" data-acc="quitar-fin" data-i="${i}">Quitar</button>` : ''}
         ${e.biserie && sig?.biserie === e.biserie ? `<span class="tenue">Sin descanso: sigue con ${esc(sig.nombre)}</span>` : ''}
       </div>
       ${b.cambiando ? `<div class="cambio">
@@ -273,6 +279,48 @@ function pintarBloque(i) {
     </div>`;
   const nodo = document.getElementById(`ej-${i}`);
   if (nodo) nodo.innerHTML = html;
+}
+
+// ---------- agregar abdomen o espalda baja al final, solo por hoy ----------
+// Cada botón usa un ejercicio del catálogo (si no existe, lo crea) y lo añade al plan de ESTA sesión.
+const EXTRAS_FIN = [
+  { boton: 'Crunch', nombre: 'Crunch', grupo: 'abdomen' },
+  { boton: 'Abdominales', nombre: 'Abdominales', grupo: 'abdomen' },
+  { boton: 'Elevación de piernas', nombre: 'Elevación de piernas en máquina o banco', grupo: 'abdomen' },
+  { boton: 'Espalda baja', nombre: 'Hiperextensión en máquina', grupo: 'espalda baja' },
+];
+const CARDIO = ['Escaladora', 'Caminadora', 'Elíptica'];
+
+async function agregarAlFinal(k) {
+  const x = EXTRAS_FIN[k];
+  if (!x) return;
+  const s = S.sesion;
+  const norm = normalizar(x.nombre);
+  let ej = await porIndice('ejercicios', 'nombre_norm', norm);
+  if (!ej) {
+    ej = { nombre: x.nombre, nombre_norm: norm, grupo: x.grupo, equipo: 'corporal', tipo: 'accesorio', incremento_kg: 2.5,
+      activo: true, origen: 'sesion', creado_at: new Date().toISOString() };
+    ej.id = await guardar('ejercicios', ej);
+  }
+  if (s.plan.some((p) => p.ejercicio_id === ej.id && !p.calentamiento)) return ctx.aviso(`${ej.nombre} ya está en esta sesión.`, 'error');
+  // Copia nueva del plan: el de la rutina guardada no se toca.
+  s.plan = [...s.plan, { orden: s.plan.length + 1, nombre: ej.nombre, grupo: ej.grupo || x.grupo, series: 3, reps_min: 15, reps_max: 20,
+    ejercicio_id: ej.id, descanso_seg: 60, agregado: true }];
+  await persistir(s);
+  await pantallaSesion(s);
+  document.getElementById(`ej-${s.plan.length - 1}`)?.scrollIntoView({ block: 'center' });
+  ctx.aviso(`Agregado solo por hoy: ${ej.nombre}.`);
+}
+
+// Solo se puede quitar el último agregado y si no tiene series: así no se mueven los números de los demás.
+async function quitarAgregado(i) {
+  const s = S.sesion;
+  if (i !== s.plan.length - 1 || !s.plan[i]?.agregado || S.bloques[i].filas.some((f) => f.hecha)) return;
+  s.plan = s.plan.slice(0, -1);
+  limpiarBloque(i);
+  if (s.extras) delete s.extras[i];
+  await persistir(s);
+  await pantallaSesion(s);
 }
 
 // ---------- cambiar un ejercicio solo por hoy ----------
@@ -404,6 +452,8 @@ async function alTocar(ev) {
       return pintarBloque(i);
     }
     const acc = el.dataset.acc;
+    if (acc === 'agregar-fin') return agregarAlFinal(Number(el.dataset.k));
+    if (acc === 'quitar-fin') return quitarAgregado(i);
     if (acc === 'cambiar' || acc === 'no-cambiar') { b.cambiando = acc === 'cambiar'; return pintarBloque(i); }
     if (acc === 'original') return volverAlOriginal(i);
     if (acc === 'elegir' || acc === 'crear') {
@@ -685,6 +735,11 @@ async function pantallaTerminar() {
       </div>
       ${records.length ? `<h3>🏆 Récords de hoy</h3><ul>${records.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="tenue">Sin récords nuevos hoy.</p>'}
     </div>
+    <div class="tarjeta"><h2>Cardio</h2>
+      <p class="tenue">Minutos que hiciste hoy. Deja vacío lo que no hiciste.</p>
+      ${CARDIO.map((c, k) => `<div class="ali-fila" style="margin-top:8px"><label for="t-cardio-${k}" style="margin:0;font-size:16px;color:var(--texto)">${c}</label>
+        <div class="fila" style="flex-wrap:nowrap;flex:none"><input type="number" inputmode="numeric" min="0" max="300" step="1" id="t-cardio-${k}" style="width:90px;text-align:center" placeholder="0"><span class="tenue">min</span></div></div>`).join('')}
+    </div>
     <div class="tarjeta"><h2>Notas</h2>
       <textarea id="t-notas" rows="3" placeholder="Cómo te sentiste, técnica, ajustes para la próxima"></textarea>
     </div>
@@ -708,8 +763,9 @@ async function pantallaTerminar() {
     const abierta = S.sesion;
     try {
       const zona = ctx.$('#t-zona').value;
+      const cardio = CARDIO.map((tipo, k) => ({ tipo, min: Math.round(num(ctx.$(`#t-cardio-${k}`).value)) })).filter((c) => c.min > 0 && c.min <= 300);
       const s = {
-        ...abierta, estado: 'completada', fin_at: new Date().toISOString(), duracion_min: r.min,
+        ...abierta, cardio, estado: 'completada', fin_at: new Date().toISOString(), duracion_min: r.min,
         series_efectivas: r.efectivas, tonelaje_kg: r.tonelaje, notas: ctx.$('#t-notas').value.trim(), records,
         descanso_inicio_at: null, descanso_objetivo_seg: null, descanso_ejercicio_id: null, borrador: {},
       };
@@ -791,6 +847,7 @@ export async function textoResumen(sesionId) {
     lineas.push(`${e.calentamiento ? '_Calentamiento_ ' : ''}*${e.nombre}*`);
     lineas.push(`   ${detalle}`);
   }
+  if (s.cardio?.length) lineas.push('', `🏃 Cardio: ${s.cardio.map((c) => `${c.tipo} ${c.min} min`).join(', ')}`);
   if (s.notas) lineas.push('', `📝 ${s.notas}`);
   for (const m of molestias) lineas.push(`⚠️ Molestia: ${m.zona_cuerpo} ${m.intensidad}/10${m.descripcion ? ` (${m.descripcion})` : ''}`);
   lineas.push('', '_Registrado con Entreno_');
