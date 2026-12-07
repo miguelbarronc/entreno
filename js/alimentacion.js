@@ -1,0 +1,435 @@
+// v0.8.0: Alimentación. Importa el plan del coach (formato dieta_v1 armado en la PC),
+// deja completar en el teléfono lo que el coach no puso (horas, cantidades) y registra cada comida del día.
+// La app no calcula ni cambia el plan: solo lo muestra, lo completa y lleva el registro.
+import { todos, guardar, borrar, transaccion, leerConfig, escribirConfig, todosPorIndice, registrarError } from './db.js';
+
+let ctx = null;        // utilidades de app.js: vista, $, esc, aviso, confirmar, leerArchivo
+let pestana = 'hoy';
+let fechaSel = null;   // día que se está viendo en «Hoy» (AAAA-MM-DD)
+const opcionSel = {};  // opción elegida de cada comida antes de marcarla: { 'fecha|orden': 'B' }
+
+export function configurarAlimentacion(utilidades) { ctx = utilidades; }
+
+const ORIGENES = ['coach', 'IA', 'propia'];
+const UNIDADES = ['g', 'ml', 'pieza', 'rebanada', 'scoop', 'taza', 'cda', 'cdta', 'tableta', 'cápsula', 'mg', 'libre'];
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MOMENTOS = { '': 'Sin relación con el entreno', pre: 'Pre-entreno', post: 'Post-entreno' };
+const sinAcento = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+const p2 = (n) => String(n).padStart(2, '0');
+const isoDia = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+export const hoyLocal = () => isoDia(new Date());
+const horaAhora = () => { const d = new Date(); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+const mover = (iso, dias) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + dias); return isoDia(d); };
+const fechaLarga = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' });
+
+// ---------- unidades ----------
+// Solo se convierten las equivalencias exactas (g↔oz, ml↔oz líquidas). Piezas, tazas o rebanadas se muestran tal cual.
+const FRACCIONES = { 0.25: '¼', 0.5: '½', 0.75: '¾' };
+const numero = (v) => {
+  const ent = Math.floor(v);
+  const fr = FRACCIONES[Math.round((v - ent) * 100) / 100];
+  if (fr) return `${ent || ''}${fr}`;
+  return String(Math.round(v * 100) / 100);
+};
+const PLURAL = { pieza: 'piezas', rebanada: 'rebanadas', taza: 'tazas', tableta: 'tabletas', 'cápsula': 'cápsulas', scoop: 'scoops' };
+
+export function textoCantidad(a, sistema = 'metrico') {
+  if (a.unidad === 'libre') return 'libre';
+  if (a.cantidad === null || a.cantidad === undefined || a.cantidad === '') return 'cantidad por definir';
+  const c = Number(a.cantidad);
+  if (sistema === 'eeuu' && a.unidad === 'g') return `${Math.round((c / 28.3495) * 10) / 10} oz`;
+  if (sistema === 'eeuu' && a.unidad === 'ml') return `${Math.round((c / 29.5735) * 10) / 10} oz líq.`;
+  const u = c > 1 && PLURAL[a.unidad] ? PLURAL[a.unidad] : a.unidad;
+  return `${numero(c)} ${u}`;
+}
+
+// ---------- importación ----------
+export function validarDieta(d) {
+  const errores = [];
+  if (!d || typeof d !== 'object') return ['El archivo no contiene un plan de alimentación.'];
+  if (d.formato !== 'dieta_v1') errores.push('Formato desconocido (se esperaba "dieta_v1").');
+  if (!d.nombre) errores.push('Falta el nombre del plan.');
+  if (!ORIGENES.includes(d.origen)) errores.push(`Origen inválido: ${d.origen}.`);
+  if (!Array.isArray(d.comidas) || !d.comidas.length) errores.push('El plan no tiene comidas.');
+  for (const c of d.comidas || []) {
+    if (!c.nombre) errores.push('Hay una comida sin nombre.');
+    if (!Array.isArray(c.opciones) || !c.opciones.length) errores.push(`"${c.nombre}" no tiene alimentos.`);
+    for (const o of c.opciones || []) {
+      for (const a of o.alimentos || []) if (!a.alimento) errores.push(`"${c.nombre}": hay un alimento sin nombre.`);
+    }
+  }
+  return errores;
+}
+
+const limpiarAlimento = (a) => ({
+  alimento: a.alimento, cantidad: a.cantidad ?? null, unidad: a.unidad || 'g',
+  ...(a.nota ? { nota: a.nota } : {}), ...(a.duda ? { duda: a.duda } : {}),
+  ...(Array.isArray(a.sustitutos) && a.sustitutos.length ? { sustitutos: a.sustitutos.map(limpiarAlimento) } : {}),
+});
+const limpiarSuplemento = (s) => ({
+  nombre: s.nombre, cantidad: s.cantidad ?? null, unidad: s.unidad || '', momento: s.momento || '',
+  veces_al_dia: s.veces_al_dia > 0 ? s.veces_al_dia : 1, hora: s.hora || null,
+  dias: Array.isArray(s.dias) ? s.dias : 'diario', ...(s.duda ? { duda: s.duda } : {}),
+});
+
+export async function importarDieta(d, archivo = '') {
+  const errores = validarDieta(d);
+  if (errores.length) throw new Error(errores.join('\n'));
+  const ahora = new Date().toISOString();
+  return transaccion(['dietas'], async (tx) => {
+    const dietas = await tx.getAll('dietas');
+    const previa = dietas.find((x) => x.nombre === d.nombre && x.origen === d.origen);
+    const comidas = d.comidas.map((c, i) => {
+      // Al volver a cargar el mismo plan se conservan la hora y el momento que ya habías puesto en el teléfono.
+      const ant = previa?.comidas.find((x) => x.orden === (c.orden || i + 1));
+      return {
+        orden: c.orden || i + 1, nombre: c.nombre,
+        hora: c.hora || ant?.hora || null, momento_entreno: c.momento_entreno || ant?.momento_entreno || null,
+        opciones: c.opciones.map((o, j) => ({ opcion: o.opcion || String.fromCharCode(65 + j), alimentos: (o.alimentos || []).map(limpiarAlimento) })),
+      };
+    });
+    const fila = {
+      nombre: d.nombre, origen: d.origen, version: d.version || 1, vigencia: d.vigencia || '',
+      vigente_desde: d.vigente_desde || previa?.vigente_desde || null, vigente_hasta: d.vigente_hasta || previa?.vigente_hasta || null,
+      objetivos: { ...(d.objetivos || {}), agua_ml: d.objetivos?.agua_ml ?? previa?.objetivos?.agua_ml ?? null },
+      comidas, suplementos: (d.suplementos || []).map(limpiarSuplemento),
+      ciclo: (d.ciclo?.elementos || []).map(limpiarSuplemento),
+      archivo, importada_at: ahora, activa: previa ? previa.activa : !dietas.some((x) => x.activa),
+    };
+    if (previa) fila.id = previa.id;
+    fila.id = await tx.put('dietas', fila);
+    return { dieta: fila, comidas: comidas.length, suplementos: fila.suplementos.length, reemplazada: !!previa, pendientes: pendientes(fila).length };
+  });
+}
+
+export async function dietaActiva() {
+  return (await todos('dietas')).find((d) => d.activa) || null;
+}
+
+async function activarDieta(id) {
+  await transaccion(['dietas'], async (tx) => {
+    for (const d of await tx.getAll('dietas')) {
+      const activa = d.id === id;
+      if (d.activa !== activa) await tx.put('dietas', { ...d, activa });
+    }
+  });
+}
+
+// Lo que falta completar en el teléfono: horas, cantidades vacías y datos que quedaron en duda al transcribir.
+export function pendientes(d) {
+  const lista = [];
+  for (const c of d.comidas) {
+    if (!c.hora) lista.push(`${c.nombre}: hora`);
+    for (const o of c.opciones) {
+      for (const a of o.alimentos) {
+        if (a.unidad !== 'libre' && (a.cantidad === null || a.cantidad === undefined)) lista.push(`${c.nombre}: cantidad de ${a.alimento}`);
+        else if (a.duda) lista.push(`${c.nombre}: confirmar ${a.alimento}`);
+      }
+    }
+  }
+  for (const s of d.suplementos) if (s.duda) lista.push(`Suplemento: confirmar ${s.nombre}`);
+  return lista;
+}
+
+// ---------- registro del día ----------
+const tocaHoy = (s, fecha) => {
+  if (!Array.isArray(s.dias)) return true;
+  const dia = sinAcento(DIAS[new Date(`${fecha}T12:00:00`).getDay()]);
+  return s.dias.some((x) => sinAcento(x) === dia);
+};
+
+async function registroDe(fecha, dietaId) {
+  return (await todosPorIndice('registro_comidas', 'fecha', fecha)).filter((r) => r.dieta_id === dietaId);
+}
+
+// Apego del día: comida hecha = 1, hecha con cambios = 0.5, no hecha o sin marcar = 0.
+export function apego(dieta, registros) {
+  const comidas = registros.filter((r) => r.tipo === 'comida');
+  const hechas = comidas.filter((r) => r.estado === 'hecha').length;
+  const cambios = comidas.filter((r) => r.estado === 'cambios').length;
+  const total = dieta.comidas.length;
+  return { hechas, cambios, no: comidas.filter((r) => r.estado === 'no').length, total, pct: total ? Math.round(((hechas + cambios * 0.5) / total) * 100) : 0 };
+}
+
+async function marcar(dieta, fecha, tipo, clave, datos) {
+  const previos = (await registroDe(fecha, dieta.id)).filter((r) => r.tipo === tipo && r.clave === clave);
+  const fila = { ...(previos[0] || {}), fecha, dieta_id: dieta.id, tipo, clave, ...datos, marcada_at: new Date().toISOString() };
+  await guardar('registro_comidas', fila);
+}
+
+async function desmarcar(dieta, fecha, tipo, clave) {
+  for (const r of (await registroDe(fecha, dieta.id)).filter((x) => x.tipo === tipo && x.clave === clave)) await borrar('registro_comidas', r.id);
+}
+
+// ---------- pantalla ----------
+export async function pantallaAlimentacion(cual) {
+  if (cual) pestana = cual;
+  if (!fechaSel) fechaSel = hoyLocal();
+  const dieta = await dietaActiva();
+  if (!dieta && pestana === 'hoy') pestana = 'plan';
+  const cab = `<div class="segmentos">
+      <button data-pest="hoy" class="${pestana === 'hoy' ? 'sel' : ''}">Hoy</button>
+      <button data-pest="plan" class="${pestana === 'plan' ? 'sel' : ''}">Plan</button>
+    </div>`;
+  if (pestana === 'hoy') await pintarHoy(dieta, cab); else await pintarPlan(dieta, cab);
+}
+
+const htmlAlimento = (a, sistema, esc) => `<li>
+    <div class="ali-fila"><span class="ej-nombre">${esc(a.alimento)}</span><span class="ali-cant ${a.unidad !== 'libre' && (a.cantidad === null || a.cantidad === undefined) ? 'falta' : ''}">${esc(textoCantidad(a, sistema))}</span></div>
+    ${a.nota ? `<div class="ej-detalle">📝 ${esc(a.nota)}</div>` : ''}
+    ${(a.sustitutos || []).map((s) => `<div class="ej-detalle">↔ o ${esc(s.alimento)}: ${esc(textoCantidad(s, sistema))}</div>`).join('')}
+  </li>`;
+
+const ESTADOS = { hecha: '✓ Hecha', cambios: '≈ Hecha con cambios', no: '✗ No hecha' };
+
+async function pintarHoy(dieta, cab) {
+  const { vista, esc } = ctx;
+  const fecha = fechaSel;
+  const esHoy = fecha === hoyLocal();
+  const [registros, sistema] = await Promise.all([registroDe(fecha, dieta.id), leerConfig('unidad_alimentos', 'metrico')]);
+  const reg = (tipo, clave) => registros.find((r) => r.tipo === tipo && r.clave === clave);
+  const ap = apego(dieta, registros);
+  const faltan = pendientes(dieta).length;
+
+  const comidas = dieta.comidas.map((c) => {
+    const r = reg('comida', c.orden);
+    const op = r?.opcion || opcionSel[`${fecha}|${c.orden}`] || c.opciones[0].opcion;
+    const opcion = c.opciones.find((o) => o.opcion === op) || c.opciones[0];
+    return `<div class="tarjeta comida ${r ? `est-${r.estado}` : ''}" id="comida-${c.orden}">
+      <div class="fila entre"><h2 style="margin:0">${esc(c.nombre)}</h2>
+        <span class="tenue">${c.hora ? esc(c.hora) : 'sin hora'}${c.momento_entreno ? ` · ${MOMENTOS[c.momento_entreno].toLowerCase()}` : ''}</span></div>
+      ${c.opciones.length > 1 ? `<div class="unidades" style="margin-top:8px">${c.opciones.map((o) => `<button data-acc="opcion" data-c="${c.orden}" data-o="${esc(o.opcion)}" class="${o.opcion === opcion.opcion ? 'sel' : ''}" ${r ? 'disabled' : ''}>Opción ${esc(o.opcion)}</button>`).join('')}</div>` : ''}
+      <ul class="lista">${opcion.alimentos.map((a) => htmlAlimento(a, sistema, esc)).join('')}</ul>
+      ${r ? `<div class="marca ${r.estado}">${ESTADOS[r.estado]}${r.estado !== 'no' && r.hora_real ? ` · ${esc(r.hora_real)}` : ''}</div>
+        ${r.estado !== 'no' ? `<label for="hora-${c.orden}">Hora en que comiste</label><input type="time" id="hora-${c.orden}" data-campo="hora_real" data-c="${c.orden}" value="${esc(r.hora_real || '')}">` : ''}
+        <label for="nota-${c.orden}">${r.estado === 'cambios' ? 'Qué cambiaste' : r.estado === 'no' ? 'Motivo (opcional)' : 'Nota (opcional)'}</label>
+        <input id="nota-${c.orden}" data-campo="nota" data-c="${c.orden}" value="${esc(r.nota || '')}" placeholder="${r.estado === 'cambios' ? 'Ej. pollo en vez de bistec' : ''}">
+        <button class="btn sec peq" style="margin-top:10px" data-acc="deshacer" data-c="${c.orden}">Quitar la marca</button>`
+    : `<div class="fila marcar">
+        <button class="btn" data-acc="hecha" data-c="${c.orden}">✓ Hecha</button>
+        <button class="btn sec" data-acc="cambios" data-c="${c.orden}">≈ Con cambios</button>
+        <button class="btn sec" data-acc="no" data-c="${c.orden}">✗ No</button>
+      </div>`}
+    </div>`;
+  }).join('');
+
+  const tomas = (lista, tipo) => lista.filter((s) => tocaHoy(s, fecha)).map((s) => `<li>
+      <div class="ali-fila"><div><div class="ej-nombre">${esc(s.nombre)}</div>
+        <div class="ej-detalle">${esc([s.cantidad !== null ? `${numero(Number(s.cantidad))} ${s.unidad}` : '', s.momento, s.hora].filter(Boolean).join(' · '))}</div></div>
+      <div class="tomas">${Array.from({ length: s.veces_al_dia }, (_, k) => {
+        const clave = `${s.nombre}#${k + 1}`;
+        return `<button data-acc="toma" data-tipo="${tipo}" data-clave="${esc(clave)}" class="${reg(tipo, clave) ? 'sel' : ''}" aria-label="${esc(s.nombre)} toma ${k + 1}">✓</button>`;
+      }).join('')}</div></div></li>`).join('');
+  const htmlSup = tomas(dieta.suplementos, 'suplemento');
+  const htmlCiclo = tomas(dieta.ciclo || [], 'ciclo');
+
+  vista.innerHTML = `${cab}
+    <div class="tarjeta">
+      <div class="fila entre">
+        <button class="btn sec peq" data-acc="dia" data-d="-1" aria-label="Día anterior">◀</button>
+        <b>${esHoy ? 'Hoy' : esc(fechaLarga(fecha))}</b>
+        <button class="btn sec peq" data-acc="dia" data-d="1" aria-label="Día siguiente" ${esHoy ? 'disabled' : ''}>▶</button>
+      </div>
+      <div class="kpis">
+        <div><b>${ap.hechas + ap.cambios}/${ap.total}</b><span>comidas</span></div>
+        <div><b>${ap.pct}%</b><span>apego</span></div>
+        <div><b>${ap.cambios}</b><span>con cambios</span></div>
+      </div>
+      <p class="tenue" style="margin:0">${esc(dieta.nombre)}</p>
+      ${faltan ? `<div class="sug mantener">Faltan ${faltan} dato${faltan === 1 ? '' : 's'} del plan (horas o cantidades). <button class="btn peq" data-pest="plan" style="margin-top:6px">Completar en Plan</button></div>` : ''}
+    </div>
+    ${comidas}
+    ${htmlSup ? `<div class="tarjeta"><h2>Suplementos</h2><ul class="lista">${htmlSup}</ul></div>` : ''}
+    ${htmlCiclo ? `<div class="tarjeta"><h2>Ciclo</h2><p class="tenue">Solo es tu registro: no se incluye en los resúmenes que compartes.</p><ul class="lista">${htmlCiclo}</ul></div>` : ''}`;
+
+  const comidaDe = (el) => dieta.comidas.find((c) => c.orden === Number(el.dataset.c));
+  vista.onclick = async (ev) => {
+    const pest = ev.target.closest('[data-pest]');
+    if (pest) return pantallaAlimentacion(pest.dataset.pest);
+    const b = ev.target.closest('[data-acc]');
+    if (!b) return;
+    const acc = b.dataset.acc;
+    try {
+      if (acc === 'dia') {
+        const nueva = mover(fecha, Number(b.dataset.d));
+        if (nueva > hoyLocal()) return;
+        fechaSel = nueva;
+        return pantallaAlimentacion();
+      }
+      if (acc === 'opcion') { opcionSel[`${fecha}|${b.dataset.c}`] = b.dataset.o; return pantallaAlimentacion(); }
+      if (acc === 'toma') {
+        if (b.classList.contains('sel')) await desmarcar(dieta, fecha, b.dataset.tipo, b.dataset.clave);
+        else await marcar(dieta, fecha, b.dataset.tipo, b.dataset.clave, { estado: 'hecha', hora_real: esHoy ? horaAhora() : null });
+        b.classList.toggle('sel');
+        return;
+      }
+      const c = comidaDe(b);
+      if (!c) return;
+      if (acc === 'deshacer') { await desmarcar(dieta, fecha, 'comida', c.orden); return pantallaAlimentacion(); }
+      if (['hecha', 'cambios', 'no'].includes(acc)) {
+        const op = opcionSel[`${fecha}|${c.orden}`] || c.opciones[0].opcion;
+        // En un día pasado no se inventa la hora: se toma la del plan y la puedes corregir.
+        await marcar(dieta, fecha, 'comida', c.orden, { estado: acc, opcion: op, nombre: c.nombre, hora_plan: c.hora || null, hora_real: acc === 'no' ? null : (esHoy ? horaAhora() : c.hora || null), nota: '' });
+        await pantallaAlimentacion();
+        if (acc === 'cambios') ctx.$(`#nota-${c.orden}`)?.focus();
+      }
+    } catch (e) {
+      ctx.aviso(`No se pudo guardar: ${e.message}`, 'error');
+      registrarError('alimentacion', e.message, e.stack);
+    }
+  };
+  vista.onchange = async (ev) => {
+    const el = ev.target.closest('[data-campo]');
+    if (!el) return;
+    try {
+      const r = (await registroDe(fecha, dieta.id)).find((x) => x.tipo === 'comida' && x.clave === Number(el.dataset.c));
+      if (!r) return;
+      await guardar('registro_comidas', { ...r, [el.dataset.campo]: el.value.trim() });
+      if (el.dataset.campo === 'hora_real') pantallaAlimentacion();
+    } catch (e) {
+      ctx.aviso(`No se pudo guardar: ${e.message}`, 'error');
+      registrarError('alimentacion', e.message, e.stack);
+    }
+  };
+}
+
+// ---------- Plan: importar, elegir y completar ----------
+const leerRuta = (obj, ruta) => ruta.split('.').reduce((o, k) => o?.[k], obj);
+
+async function pintarPlan(dieta, cab) {
+  const { vista, esc } = ctx;
+  const dietas = (await todos('dietas')).sort((a, b) => (b.activa - a.activa) || a.nombre.localeCompare(b.nombre));
+  const origen = (o) => `<span class="etiqueta ${esc(String(o).toLowerCase())}">${o === 'IA' ? 'IA' : o === 'coach' ? 'Coach' : 'Propia'}</span>`;
+  const selUnidad = (ruta, valor) => `<select data-ruta="${ruta}" aria-label="Unidad">${[...new Set([...UNIDADES, valor].filter(Boolean))].map((u) => `<option ${u === valor ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select>`;
+  const filaAlimento = (a, ruta) => {
+    const falta = a.unidad !== 'libre' && (a.cantidad === null || a.cantidad === undefined);
+    return `<div class="plan-ali ${falta || a.duda ? 'pend' : ''}">
+      <div class="ej-nombre">${esc(a.alimento)}</div>
+      <div class="plan-campos">
+        <input type="number" inputmode="decimal" step="any" min="0" data-ruta="${ruta}.cantidad" value="${a.cantidad ?? ''}" placeholder="${a.unidad === 'libre' ? 'libre' : 'cantidad'}" aria-label="Cantidad de ${esc(a.alimento)}">
+        ${selUnidad(`${ruta}.unidad`, a.unidad)}
+      </div>
+      ${a.duda ? `<div class="duda">⚠ ${esc(a.duda)} <button class="btn sec peq" data-acc="ok-duda" data-ruta="${ruta}">Está bien así</button></div>` : ''}
+    </div>`;
+  };
+  const filaSup = (s, ruta, conDias) => `<div class="plan-ali ${s.duda ? 'pend' : ''}">
+      <div class="ej-nombre">${esc(s.nombre)}</div>
+      <div class="ej-detalle">${esc([s.momento, conDias && Array.isArray(s.dias) ? s.dias.join(' y ') : ''].filter(Boolean).join(' · '))}</div>
+      <div class="plan-campos tres">
+        <label>Cantidad<input type="number" inputmode="decimal" step="any" min="0" data-ruta="${ruta}.cantidad" value="${s.cantidad ?? ''}"></label>
+        <label>Veces al día<input type="number" inputmode="numeric" step="1" min="1" max="6" data-ruta="${ruta}.veces_al_dia" value="${s.veces_al_dia}"></label>
+        <label>Hora<input type="time" data-ruta="${ruta}.hora" value="${esc(s.hora || '')}"></label>
+      </div>
+      ${s.duda ? `<div class="duda">⚠ ${esc(s.duda)} <button class="btn sec peq" data-acc="ok-duda" data-ruta="${ruta}">Está bien así</button></div>` : ''}
+    </div>`;
+
+  let editor = '';
+  if (dieta) {
+    const faltan = pendientes(dieta);
+    editor = `
+    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">${esc(dieta.nombre)}</h2>${origen(dieta.origen)}</div>
+      <p class="tenue" id="pend">${faltan.length ? `Faltan ${faltan.length} datos por completar. Están marcados en naranja.` : '✅ Plan completo.'}</p>
+      <p class="tenue">Lo que cambies aquí se guarda al momento y solo afecta a este plan.</p>
+      <div class="plan-campos">
+        <label>Vigente desde<input type="date" data-ruta="vigente_desde" value="${esc(dieta.vigente_desde || '')}"></label>
+        <label>Vigente hasta<input type="date" data-ruta="vigente_hasta" value="${esc(dieta.vigente_hasta || '')}"></label>
+      </div>
+    </div>
+    ${dieta.comidas.map((c, i) => `<div class="tarjeta"><h2>${esc(c.nombre)}</h2>
+      <div class="plan-campos ${c.hora ? '' : 'pend'}">
+        <label>Hora<input type="time" data-ruta="comidas.${i}.hora" value="${esc(c.hora || '')}"></label>
+        <label>Entreno<select data-ruta="comidas.${i}.momento_entreno">${Object.entries(MOMENTOS).map(([k, t]) => `<option value="${k}" ${(c.momento_entreno || '') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      </div>
+      ${c.opciones.map((o, j) => `${c.opciones.length > 1 ? `<h3>Opción ${esc(o.opcion)}</h3>` : ''}
+        ${o.alimentos.map((a, k) => filaAlimento(a, `comidas.${i}.opciones.${j}.alimentos.${k}`)
+          + (a.sustitutos || []).map((s, m) => `<div class="sust"><span class="tenue">o en su lugar</span>${filaAlimento(s, `comidas.${i}.opciones.${j}.alimentos.${k}.sustitutos.${m}`)}</div>`).join('')).join('')}`).join('')}
+    </div>`).join('')}
+    ${dieta.suplementos.length ? `<div class="tarjeta"><h2>Suplementos</h2>${dieta.suplementos.map((s, i) => filaSup(s, `suplementos.${i}`, false)).join('')}</div>` : ''}
+    ${dieta.ciclo?.length ? `<div class="tarjeta"><h2>Ciclo</h2>${dieta.ciclo.map((s, i) => filaSup(s, `ciclo.${i}`, true)).join('')}</div>` : ''}`;
+  }
+
+  vista.innerHTML = `${cab}
+    <div class="tarjeta"><h2>Importar plan</h2>
+      <p class="tenue">Elige el archivo <b>dieta_….json</b> desde Archivos → Google Drive → ENTRENAMIENTO → DIETAS → _por_cargar.</p>
+      <input type="file" id="archivo-dieta" accept="application/json,.json">
+    </div>
+    ${dietas.length > 1 ? `<div class="tarjeta"><h2>Planes cargados</h2><ul class="lista">${dietas.map((d) => `<li><div class="ali-fila"><div><div class="ej-nombre">${esc(d.nombre)}</div>
+        <div class="ej-detalle">${d.comidas.length} comidas${d.vigente_desde ? ` · desde ${esc(d.vigente_desde)}` : ''}</div></div>
+        ${d.activa ? '<span class="etiqueta activa">En uso</span>' : `<button class="btn peq" data-acc="usar" data-id="${d.id}">Usar este plan</button>`}</div></li>`).join('')}</ul></div>` : ''}
+    ${dietas.length ? '' : '<p class="tenue">Todavía no hay ningún plan de alimentación.</p>'}
+    ${editor}`;
+
+  ctx.$('#archivo-dieta').onchange = async (ev) => {
+    try {
+      const a = await ctx.leerArchivo(ev.target);
+      if (!a) return;
+      const r = await importarDieta(JSON.parse(a.texto), a.nombre);
+      ctx.aviso(`${r.reemplazada ? 'Actualizado' : 'Importado'}: ${r.comidas} comidas y ${r.suplementos} suplementos${r.pendientes ? `. Faltan ${r.pendientes} datos por completar.` : '.'}`);
+      pantallaAlimentacion('plan');
+    } catch (e) {
+      ctx.aviso(`No se pudo importar: ${e.message}`, 'error');
+      registrarError('alimentacion', e.message, e.stack);
+      ev.target.value = '';
+    }
+  };
+  vista.onclick = async (ev) => {
+    const pest = ev.target.closest('[data-pest]');
+    if (pest) return pantallaAlimentacion(pest.dataset.pest);
+    const b = ev.target.closest('[data-acc]');
+    if (!b) return;
+    try {
+      if (b.dataset.acc === 'usar') {
+        const d = dietas.find((x) => x.id === Number(b.dataset.id));
+        if (await ctx.confirmar(`¿Usar "${d.nombre}"? El registro de los días anteriores se conserva.`, 'Usar')) {
+          await activarDieta(d.id);
+          ctx.aviso('Plan en uso cambiado.');
+          pantallaAlimentacion('plan');
+        }
+      }
+      if (b.dataset.acc === 'ok-duda' && dieta) {
+        delete leerRuta(dieta, b.dataset.ruta).duda;
+        await guardar('dietas', dieta);
+        pantallaAlimentacion('plan');
+      }
+    } catch (e) {
+      ctx.aviso(`No se pudo guardar: ${e.message}`, 'error');
+      registrarError('alimentacion', e.message, e.stack);
+    }
+  };
+  vista.onchange = async (ev) => {
+    const el = ev.target.closest('[data-ruta]');
+    if (!el || !dieta) return;
+    try {
+      const partes = el.dataset.ruta.split('.');
+      const campo = partes.pop();
+      const obj = partes.length ? leerRuta(dieta, partes.join('.')) : dieta;
+      let v = el.value.trim();
+      if (el.type === 'number') {
+        v = v === '' ? null : Number(v.replace(',', '.'));
+        if (v !== null && !(v >= 0)) { ctx.aviso('Escribe un número válido.', 'error'); return; }
+        if (campo === 'veces_al_dia') v = Math.min(6, Math.max(1, Math.round(v || 1)));
+      } else if (v === '') v = null;
+      obj[campo] = v;
+      // Al corregir un dato a mano, deja de estar en duda.
+      if ((campo === 'cantidad' || campo === 'unidad') && obj.duda) delete obj.duda;
+      await guardar('dietas', dieta);
+      const faltan = pendientes(dieta).length;
+      ctx.$('#pend').textContent = faltan ? `Faltan ${faltan} datos por completar. Están marcados en naranja.` : '✅ Plan completo.';
+      const caja = el.closest('.plan-ali, .plan-campos');
+      if (campo === 'hora' && partes[0] === 'comidas') caja?.classList.toggle('pend', !v);
+      if (campo === 'cantidad' || campo === 'unidad') {
+        const duda = caja?.closest('.plan-ali')?.querySelector('.duda');
+        duda?.remove();
+        caja?.closest('.plan-ali')?.classList.toggle('pend', obj.unidad !== 'libre' && obj.cantidad === null);
+      }
+    } catch (e) {
+      ctx.aviso(`No se pudo guardar: ${e.message}`, 'error');
+      registrarError('alimentacion', e.message, e.stack);
+    }
+  };
+}
+
+// Preferencia de unidades para los alimentos (Ajustes).
+export const leerSistema = () => leerConfig('unidad_alimentos', 'metrico');
+export const guardarSistema = (s) => escribirConfig('unidad_alimentos', s === 'eeuu' ? 'eeuu' : 'metrico');

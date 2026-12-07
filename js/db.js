@@ -2,7 +2,8 @@
 // para no tener que migrar cuando lleguen las fases 2 y 3.
 
 const DB_NOMBRE = 'entreno';
-const DB_VERSION = 1;
+// Versión 2 (app 0.8.0): agrega dietas y registro_comidas. Las tablas anteriores no se tocan.
+const DB_VERSION = 2;
 
 export const TABLAS = {
   ejercicios:  { keyPath: 'id', auto: true, indices: [['nombre_norm', 'nombre_norm', { unique: true }]] },
@@ -15,7 +16,11 @@ export const TABLAS = {
   sugerencias: { keyPath: 'id', auto: true },
   config:      { keyPath: 'clave' },
   errores:     { keyPath: 'id', auto: true },
+  dietas:      { keyPath: 'id', auto: true },
+  registro_comidas: { keyPath: 'id', auto: true, indices: [['fecha', 'fecha']] },
 };
+// Tablas que no existían en los respaldos anteriores a la 0.8.0: al restaurar uno de esos, se conservan.
+export const TABLAS_NUEVAS = ['dietas', 'registro_comidas'];
 
 let promesaDb = null;
 
@@ -31,8 +36,13 @@ export function abrir() {
           for (const [idx, clave, opc] of def.indices || []) t.createIndex(idx, clave, opc || {});
         }
       };
-      r.onsuccess = () => resolver(r.result);
-      r.onerror = () => rechazar(r.error);
+      r.onsuccess = () => {
+        // Si otra ventana abre una versión más nueva de la base, esta se cierra para no bloquearla.
+        r.result.onversionchange = () => { r.result.close(); promesaDb = null; };
+        resolver(r.result);
+      };
+      r.onerror = () => { promesaDb = null; rechazar(r.error); };
+      r.onblocked = () => { promesaDb = null; rechazar(new Error('Cierra las otras ventanas de Entreno y vuelve a abrirla.')); };
     });
   }
   return promesaDb;

@@ -8,8 +8,9 @@ import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, rei
 import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
 import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
+import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema } from './alimentacion.js';
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -87,14 +88,15 @@ async function pedirPersistencia() {
 }
 
 // ---------- pantallas ----------
-const PANTALLAS = { inicio, rutinas, catalogo, ajustes, progreso: () => pantallaProgreso() };
+const PANTALLAS = { inicio, rutinas, catalogo, ajustes, progreso: () => pantallaProgreso(), dieta: () => pantallaAlimentacion() };
 
 async function ir(ruta) {
   rutaActual = ruta;
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('activo', b.dataset.ruta === ruta));
-  $('#titulo').textContent = { inicio: 'Entreno', progreso: 'Progreso', rutinas: 'Rutinas', catalogo: 'Catálogo', ajustes: 'Ajustes' }[ruta];
+  $('#titulo').textContent = { inicio: 'Entreno', progreso: 'Progreso', dieta: 'Alimentación', rutinas: 'Rutinas', catalogo: 'Catálogo', ajustes: 'Ajustes' }[ruta];
   vista.onclick = null;
   vista.oninput = null;
+  vista.onchange = null;
   try {
     await PANTALLAS[ruta]();
   } catch (e) {
@@ -439,7 +441,7 @@ async function catalogo() {
 }
 
 async function ajustes() {
-  const [alm, errores, ultimoResp, unidad, previa] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg'), copiaPrevia()]);
+  const [alm, errores, ultimoResp, unidad, previa, sistema] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg'), copiaPrevia(), leerSistema()]);
   const sinResp = (await estadoLocal(ultimoResp)).posteriores;
   // El archivo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
   let respaldo = await armarRespaldo(VERSION);
@@ -453,6 +455,13 @@ async function ajustes() {
         <button data-u="lb" class="${unidad === 'lb' ? 'sel' : ''}">Libras (lb)</button>
       </div>
     </div>
+    <div class="tarjeta"><h2>Unidad de alimentos</h2>
+      <p class="tenue">Cómo ves las cantidades del plan. Solo se convierten gramos y mililitros; piezas, tazas y rebanadas se quedan igual.</p>
+      <div class="unidades grande" id="sistema-pref">
+        <button data-s="metrico" class="${sistema === 'metrico' ? 'sel' : ''}">Gramos y ml</button>
+        <button data-s="eeuu" class="${sistema === 'eeuu' ? 'sel' : ''}">Onzas</button>
+      </div>
+    </div>
     <div class="tarjeta"><h2>Apple Salud</h2>
       <p class="tenue">Lo normal es correr el atajo y tocar <b>Leer Salud</b> en Inicio (o dentro de la sesión). Aquí puedes cargar un archivo
       <b>salud_AAAA-MM-DD</b> de los que el atajo guarda en Archivos → iCloud Drive → Shortcuts.</p>
@@ -460,7 +469,7 @@ async function ajustes() {
     </div>
     <div class="tarjeta"><h2>Respaldo</h2>
       <p class="tenue">${ultimoResp ? `Último: ${new Date(ultimoResp).toLocaleString('es-MX')}` : 'Nunca has respaldado.'}${sinResp ? ` <b>${sinResp} sesi${sinResp === 1 ? 'ón' : 'ones'} sin respaldar.</b>` : ''}</p>
-      <p class="tenue">Incluye todo: sesiones, series, rutinas, catálogo, Salud, sugerencias y ajustes. En Compartir elige
+      <p class="tenue">Incluye todo: sesiones, series, rutinas, catálogo, Salud, sugerencias, alimentación y ajustes. En Compartir elige
       <b>Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b>.</p>
       <button class="btn ancho" id="exportar">Exportar respaldo (${(respaldo.size / 1024).toFixed(0)} KB)</button>
       <h3>Restaurar</h3>
@@ -502,6 +511,13 @@ async function ajustes() {
     aviso(u === 'lb' ? 'Capturarás en libras.' : 'Capturarás en kilogramos.');
     ajustes();
   };
+  $('#sistema-pref').onclick = async (ev) => {
+    const s = ev.target.closest('[data-s]')?.dataset.s;
+    if (!s) return;
+    await guardarSistema(s);
+    aviso(s === 'eeuu' ? 'Verás los alimentos en onzas.' : 'Verás los alimentos en gramos y mililitros.');
+    ajustes();
+  };
   $('#exportar').onclick = async () => {
     try {
       if (await compartirRespaldo(respaldo)) aviso('Respaldo exportado.');
@@ -516,13 +532,13 @@ async function ajustes() {
       const a = await leerArchivo(ev.target);
       if (!a) return;
       // Primero se revisa el archivo completo; la base no se toca hasta que confirmes.
-      const { datos, resumen, verificado, ultima } = await leerRespaldo(a.texto);
+      const { datos, resumen, verificado, ultima, sinAlimentacion } = await leerRespaldo(a.texto);
       const local = await estadoLocal(datos.exportado_at);
       const fecha = new Date(datos.exportado_at).toLocaleString('es-MX');
       const perder = local.posteriores
         ? ` ATENCIÓN: en este teléfono hay ${local.posteriores} sesi${local.posteriores === 1 ? 'ón más reciente' : 'ones más recientes'} que el respaldo y se quitará${local.posteriores === 1 ? '' : 'n'}.`
         : '';
-      const ok = await confirmar(`Respaldo del ${fecha}${verificado ? ' (verificado)' : ''}: ${resumen.sesiones} sesiones${ultima ? ` (la última, del ${ultima})` : ''}, ${resumen.series} series, ${resumen.rutinas} rutinas, ${resumen.salud} registros de Salud. Se reemplazará TODO lo que hay en este teléfono (${local.sesiones} sesiones).${perder} ¿Restaurar?`, 'Restaurar');
+      const ok = await confirmar(`Respaldo del ${fecha}${verificado ? ' (verificado)' : ''}: ${resumen.sesiones} sesiones${ultima ? ` (la última, del ${ultima})` : ''}, ${resumen.series} series, ${resumen.rutinas} rutinas, ${resumen.salud} registros de Salud. Se reemplazará TODO lo que hay en este teléfono (${local.sesiones} sesiones).${perder}${sinAlimentacion ? ' Este respaldo no trae Alimentación: el plan y el registro de comidas del teléfono se conservan.' : ` Incluye ${resumen.dietas} plan${resumen.dietas === 1 ? '' : 'es'} de alimentación y ${resumen.registro_comidas} marcas de comidas.`} ¿Restaurar?`, 'Restaurar');
       if (ok) {
         await restaurarRespaldo(datos, VERSION);
         await reiniciarEstado();
@@ -575,6 +591,7 @@ async function arrancar() {
     armarRespaldo: () => armarRespaldo(VERSION), compartirRespaldo,
   });
   configurarProgreso({ vista, $, esc, aviso, confirmar, ir });
+  configurarAlimentacion({ vista, $, esc, aviso, confirmar, leerArchivo });
   document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => ir(b.dataset.ruta)));
   await reanudar();
   ir('inicio');

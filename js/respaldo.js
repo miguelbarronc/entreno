@@ -1,7 +1,7 @@
 // Respaldo completo en JSON: exportar con el menú Compartir del teléfono e importar desde Archivos.
 // Fase 5: el respaldo lleva conteos y huella (SHA-256) para detectar archivos incompletos,
 // y antes de restaurar se guarda una copia de seguridad en el propio teléfono para poder deshacer.
-import { TABLAS, todos, transaccion, escribirConfig } from './db.js';
+import { TABLAS, TABLAS_NUEVAS, todos, transaccion, escribirConfig } from './db.js';
 
 export const FORMATO_RESPALDO = 'respaldo_entreno_v1';
 
@@ -84,7 +84,9 @@ export async function leerRespaldo(texto) {
   }
   const completadas = (d.tablas.sesiones || []).filter((s) => s.estado === 'completada');
   const fechas = completadas.map((s) => s.fecha).filter(Boolean).sort();
-  return { datos: d, resumen, verificado: !!d.sha256, primera: fechas[0] || null, ultima: fechas.at(-1) || null, completadas: completadas.length };
+  // Respaldo anterior a la 0.8.0: no trae Alimentación, así que esa parte del teléfono no se toca.
+  const sinAlimentacion = TABLAS_NUEVAS.some((t) => d.tablas[t] === undefined);
+  return { datos: d, resumen, verificado: !!d.sha256, primera: fechas[0] || null, ultima: fechas.at(-1) || null, completadas: completadas.length, sinAlimentacion };
 }
 
 // Lo que hay ahora en el teléfono, para comparar antes de reemplazarlo.
@@ -102,6 +104,8 @@ async function escribirTablas(tablas) {
   const nombres = Object.keys(TABLAS);
   await transaccion(nombres, async (tx) => {
     for (const t of nombres) {
+      // Una tabla nueva que el respaldo no trae se conserva tal como está en el teléfono.
+      if (tablas[t] === undefined && TABLAS_NUEVAS.includes(t)) continue;
       await tx.clear(t);
       for (const fila of tablas[t] || []) await tx.put(t, fila);
     }
