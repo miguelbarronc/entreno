@@ -67,9 +67,15 @@ const limpiarAlimento = (a) => ({
   ...(a.nota ? { nota: a.nota } : {}), ...(a.duda ? { duda: a.duda } : {}),
   ...(Array.isArray(a.sustitutos) && a.sustitutos.length ? { sustitutos: a.sustitutos.map(limpiarAlimento) } : {}),
 });
+// Una hora por toma. Los planes cargados con la 0.8.0/0.8.1 solo tenían «hora»: pasa a ser la de la primera toma.
+const horasDe = (s) => {
+  const n = s.veces_al_dia > 0 ? s.veces_al_dia : 1;
+  const base = Array.isArray(s.horas) ? s.horas : (s.hora ? [s.hora] : []);
+  return Array.from({ length: n }, (_, k) => base[k] || null);
+};
 const limpiarSuplemento = (s) => ({
   nombre: s.nombre, cantidad: s.cantidad ?? null, unidad: s.unidad || '', momento: s.momento || '',
-  veces_al_dia: s.veces_al_dia > 0 ? s.veces_al_dia : 1, hora: s.hora || null,
+  veces_al_dia: s.veces_al_dia > 0 ? s.veces_al_dia : 1, horas: horasDe(s),
   dias: Array.isArray(s.dias) ? s.dias : 'diario', ...(s.duda ? { duda: s.duda } : {}),
 });
 
@@ -175,7 +181,10 @@ export function armarICS(dieta) {
     evento(`comida${i + 1}`, c.hora, `🍽 ${i + 1}.ª comida${c.momento_entreno ? ` (${MOMENTOS[c.momento_entreno].toLowerCase()})` : ''} · ${c.nombre}`, `${detalle}\n\nMárcala en Entreno → Dieta.`);
   });
   dieta.suplementos.forEach((s, i) => {
-    if (s.hora) evento(`sup${i + 1}`, s.hora, `💊 ${s.nombre}${s.cantidad !== null ? ` ${numero(Number(s.cantidad))} ${s.unidad}` : ''}`, s.momento || '');
+    const horas = horasDe(s);
+    horas.forEach((h, k) => {
+      if (h) evento(`sup${i + 1}-${k + 1}`, h, `💊 ${s.nombre}${s.cantidad !== null ? ` ${numero(Number(s.cantidad))} ${s.unidad}` : ''}${horas.length > 1 ? ` (toma ${k + 1} de ${horas.length})` : ''}`, s.momento || '');
+    });
   });
   const texto = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Entreno//Alimentacion//ES', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', `X-WR-CALNAME:${escICS(dieta.nombre)}`, ...eventos, 'END:VCALENDAR'].join('\r\n') + '\r\n';
   return { archivo: new File([texto], `comidas_${hoy}.ics`, { type: 'text/calendar' }), texto, eventos: eventos.length, sinHora };
@@ -305,7 +314,7 @@ async function pintarHoy(dieta, cab) {
 
   const tomas = (lista, tipo) => lista.filter((s) => tocaHoy(s, fecha)).map((s) => `<li>
       <div class="ali-fila"><div><div class="ej-nombre">${esc(s.nombre)}</div>
-        <div class="ej-detalle">${esc([s.cantidad !== null ? `${numero(Number(s.cantidad))} ${s.unidad}` : '', s.momento, s.hora].filter(Boolean).join(' · '))}</div></div>
+        <div class="ej-detalle">${esc([s.cantidad !== null ? `${numero(Number(s.cantidad))} ${s.unidad}` : '', s.momento, horasDe(s).filter(Boolean).join(', ')].filter(Boolean).join(' · '))}</div></div>
       <div class="tomas">${Array.from({ length: s.veces_al_dia }, (_, k) => {
         const clave = `${s.nombre}#${k + 1}`;
         return `<button data-acc="toma" data-tipo="${tipo}" data-clave="${esc(clave)}" class="${reg(tipo, clave) ? 'sel' : ''}" aria-label="${esc(s.nombre)} toma ${k + 1}">✓</button>`;
@@ -453,16 +462,19 @@ async function pintarPlan(dieta, cab) {
   const filaSup = (s, ruta, conDias) => `<div class="plan-ali ${s.duda ? 'pend' : ''}">
       <div class="ej-nombre">${esc(s.nombre)}</div>
       <div class="ej-detalle">${esc([s.momento, conDias && Array.isArray(s.dias) ? s.dias.join(' y ') : ''].filter(Boolean).join(' · '))}</div>
-      <div class="plan-campos tres">
+      <div class="plan-campos">
         <label>Cantidad<input type="number" inputmode="decimal" step="any" min="0" data-ruta="${ruta}.cantidad" value="${s.cantidad ?? ''}"></label>
         <label>Veces al día<input type="number" inputmode="numeric" step="1" min="1" max="6" data-ruta="${ruta}.veces_al_dia" value="${s.veces_al_dia}"></label>
-        <label>Hora<input type="time" data-ruta="${ruta}.hora" value="${esc(s.hora || '')}"></label>
+      </div>
+      <div class="plan-campos">
+        ${s.horas.map((h, k) => `<label>${s.horas.length > 1 ? `Hora de la toma ${k + 1}` : 'Hora'}<input type="time" data-ruta="${ruta}.horas.${k}" value="${esc(h || '')}"></label>`).join('')}
       </div>
       ${s.duda ? `<div class="duda">⚠ ${esc(s.duda)} <button class="btn sec peq" data-acc="ok-duda" data-ruta="${ruta}">Está bien así</button></div>` : ''}
     </div>`;
 
   let editor = '';
   if (dieta) {
+    for (const s of [...dieta.suplementos, ...(dieta.ciclo || [])]) s.horas = horasDe(s);
     const faltan = pendientes(dieta);
     editor = `
     <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">${esc(dieta.nombre)}</h2>${origen(dieta.origen)}</div>
@@ -564,6 +576,13 @@ async function pintarPlan(dieta, cab) {
       obj[campo] = v;
       // Al corregir un dato a mano, deja de estar en duda.
       if ((campo === 'cantidad' || campo === 'unidad') && obj.duda) delete obj.duda;
+      if (campo === 'veces_al_dia') {
+        // Cambió el número de tomas: se vuelve a pintar para mostrar una hora por toma.
+        obj.horas = horasDe(obj);
+        await guardar('dietas', dieta);
+        return pantallaAlimentacion('plan');
+      }
+      if (partes.at(-1) === 'horas') delete leerRuta(dieta, partes.slice(0, -1).join('.')).hora;
       await guardar('dietas', dieta);
       const faltan = pendientes(dieta).length;
       ctx.$('#pend').textContent = faltan ? `Faltan ${faltan} datos por completar. Están marcados en naranja.` : '✅ Plan completo.';
