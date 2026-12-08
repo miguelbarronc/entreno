@@ -238,6 +238,70 @@ export async function tarjetaSiguienteComida(esc) {
       <button class="btn sec peq" data-ir="dieta" style="margin-top:8px">Abrir Dieta</button></div>`;
 }
 
+// v0.9.0: Pre y post-entreno dentro de la sesión. Toma las comidas cuyo LUGAR del día es pre o post-entreno
+// y los suplementos que se toman antes o después de entrenar (primera toma). Se marcan igual que en Dieta.
+export async function itemsEntreno() {
+  const dieta = await dietaActiva();
+  if (!dieta) return [];
+  const fecha = hoyLocal();
+  const registros = await registroDe(fecha, dieta.id);
+  const { orden } = ordenDelDia(dieta, registros);
+  const items = [];
+  dieta.comidas.forEach((lugar, i) => {
+    if (!['pre', 'post'].includes(lugar.momento_entreno)) return;
+    const c = dieta.comidas.find((x) => x.orden === orden[i]);
+    if (!c) return;
+    const r = registros.find((x) => x.tipo === 'comida' && x.clave === c.orden);
+    items.push({ momento: lugar.momento_entreno, tipo: 'comida', clave: c.orden, titulo: c.nombre, detalle: lugar.hora || '', hecha: !!r, estado: r?.estado || null });
+  });
+  for (const s of dieta.suplementos || []) {
+    if (!tocaHoy(s, fecha)) continue;
+    const m = sinAcento(s.momento);
+    const momento = /antes de entren|pre.?entren/.test(m) ? 'pre' : /despues de entren|post.?entren/.test(m) ? 'post' : null;
+    if (!momento) continue;
+    const clave = `${s.nombre}#1`;
+    items.push({ momento, tipo: 'suplemento', clave, titulo: s.nombre, detalle: s.cantidad !== null ? `${numero(Number(s.cantidad))} ${s.unidad}` : '',
+      hecha: registros.some((x) => x.tipo === 'suplemento' && x.clave === clave) });
+  }
+  return items.sort((a, b) => (a.momento === b.momento ? 0 : a.momento === 'pre' ? -1 : 1));
+}
+
+export async function alternarItemEntreno(tipo, clave) {
+  const dieta = await dietaActiva();
+  if (!dieta) return;
+  const fecha = hoyLocal();
+  const ya = (await registroDe(fecha, dieta.id)).some((x) => x.tipo === tipo && x.clave === clave);
+  if (ya) return desmarcar(dieta, fecha, tipo, clave);
+  if (tipo === 'comida') {
+    const c = dieta.comidas.find((x) => x.orden === clave);
+    return marcar(dieta, fecha, 'comida', clave, { estado: 'hecha', opcion: 'A', nombre: c?.nombre || '', hora_real: horaAhora(), nota: '' });
+  }
+  return marcar(dieta, fecha, tipo, clave, { estado: 'hecha', hora_real: horaAhora() });
+}
+
+// Resumen de 8 semanas para Progreso → Dieta: apego, agua y suplementos por semana (lunes a domingo).
+export async function semanasDieta(n = 8) {
+  const dieta = await dietaActiva();
+  if (!dieta) return null;
+  const regs = (await todos('registro_comidas')).filter((r) => r.dieta_id === dieta.id);
+  const hoy = new Date(`${hoyLocal()}T12:00:00`);
+  const lunes = new Date(hoy); lunes.setDate(hoy.getDate() - ((hoy.getDay() + 6) % 7));
+  const out = [];
+  for (let k = n - 1; k >= 0; k--) {
+    const ini = new Date(lunes); ini.setDate(lunes.getDate() - 7 * k);
+    const fin = new Date(ini); fin.setDate(ini.getDate() + 6);
+    const a = isoDia(ini), b = isoDia(fin);
+    const sem = regs.filter((r) => a <= r.fecha && r.fecha <= b);
+    const dias = [...new Set(sem.filter((r) => r.tipo === 'comida').map((r) => r.fecha))];
+    const com = sem.filter((r) => r.tipo === 'comida');
+    const total = dias.length * dieta.comidas.length;
+    const pct = total ? Math.round(((com.filter((r) => r.estado === 'hecha').length + com.filter((r) => r.estado === 'cambios').length * 0.5) / total) * 100) : null;
+    const aguas = sem.filter((r) => r.tipo === 'agua').map((r) => r.ml || 0);
+    out.push({ ini: a, dias: dias.length, pct, agua: aguas.length ? Math.round(aguas.reduce((x, y) => x + y, 0) / aguas.length) : null });
+  }
+  return { dieta, semanas: out, metaAgua: dieta.objetivos?.agua_ml || null };
+}
+
 // Apego del día: comida hecha = 1, hecha con cambios = 0.5, no hecha o sin marcar = 0.
 export function apego(dieta, registros) {
   const comidas = registros.filter((r) => r.tipo === 'comida');

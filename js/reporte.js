@@ -9,6 +9,16 @@ const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'o
 const VOL_MIN = 10, VOL_MAX = 20;
 const FLECHA = { sube: '↑', baja: '↓', igual: '=', nuevo: '•' };
 const MOMENTO = { pre: 'pre-entreno', post: 'post-entreno' };
+const MEDIDAS = [['cintura_cm', 'cintura'], ['pecho_cm', 'pecho'], ['brazo_cm', 'brazo'], ['muslo_cm', 'muslo'], ['cadera_cm', 'cadera']];
+
+// Igual que progresion.calcularBloque (se repite aquí para que el reporte no dependa de la base).
+function calcularBloque(meso, fechaIso) {
+  if (!meso?.inicio || !(meso.semanas >= 2)) return null;
+  const dias = Math.round((deIso(fechaIso) - deIso(meso.inicio)) / 86400000);
+  if (dias < 0) return null;
+  const semana = (Math.floor(dias / 7) % meso.semanas) + 1;
+  return { semana, de: meso.semanas, descarga: semana === meso.semanas };
+}
 
 // Redondeo como el de Python (mitades al par), para que la app y la PC den el mismo número.
 function rnd(x, n = 0) {
@@ -235,6 +245,17 @@ export function armarReporte(tablas, opciones = {}) {
     if (com.length || agua || supT || pesoD !== null || f.sueno !== null || f.vfc !== null || f.fc !== null) porDiaFilas.push(f);
   }
 
+  // v0.9.0: medidas tomadas en la semana (cm), con la anterior de cada una.
+  const medidas = [];
+  for (const [tipo, nombre] of MEDIDAS) {
+    const xs = T('medidas').filter((x) => x.tipo === tipo && (x.fecha || '') <= fin).sort((x, y) => cmp(x.fecha, y.fecha));
+    const ult = xs.at(-1);
+    if (!ult || ult.fecha < ini) continue;
+    const ant = xs.filter((x) => x.fecha < ult.fecha).at(-1);
+    medidas.push(`${nombre} ${num(ult.valor)}` + (ant ? ` (antes ${num(ant.valor)})` : ''));
+  }
+  // v0.9.0: semana del bloque de entrenamiento (la última es de descarga).
+  const bloque = calcularBloque(cfg.mesociclo, ini);
   const pesoAnt = deSemana('peso_kg', iniAnt, finAnt).map((v) => deKg(v, u));
   const cardio = detalle.filter((d) => 'cardio_min' in d.notas).map((d) => d.notas.cardio_min);
   const dieta = detalle.filter((d) => 'dieta' in d.notas).map((d) => d.notas.dieta);
@@ -259,6 +280,7 @@ export function armarReporte(tablas, opciones = {}) {
   const w = [];
   w.push(`*Reporte semanal · ${periodo}*`);
   w.push(`Rutina: ${nombreRutina}`);
+  if (bloque) w.push(`Bloque: semana ${bloque.semana} de ${bloque.de}${bloque.descarga ? ' · semana de descarga' : ''}`);
   w.push(`Sesiones: ${semana.length} de ${meta}` + (semana.length ? ` · ${suma(semana.map((s) => s.duracion_min || 0))} min en total` : ''));
   if (!semana.length) w.push('Sin sesiones completadas en la semana.');
   else w.push(`Contra la última vez de cada ejercicio: ↑ ${cuenta.sube} · = ${cuenta.igual} · ↓ ${cuenta.baja}` + (cuenta.nuevo ? ` · nuevos ${cuenta.nuevo}` : ''));
@@ -297,6 +319,7 @@ export function armarReporte(tablas, opciones = {}) {
     if (pesoAnt.length && pesosSalud.length) linea += `; semana anterior ${num(rnd(prom(pesoAnt), 1))}`;
     w.push(linea);
   } else w.push('Peso: sin registros');
+  if (medidas.length) w.push(`Medidas (cm): ${medidas.join(', ')}`);
   w.push(cardio.length ? `Cardio: ${cardio.length} sesiones, ${num(suma(cardio))} min` : 'Cardio: sin registros');
   if (lineaDieta) { w.push(`Dieta: ${lineaDieta}`); for (const c of cambiosDieta) w.push(`  ${c}`); }
   else if (dieta.length) w.push(`Dieta: ${suma(dieta.map((x) => x[0]))} de ${suma(dieta.map((x) => x[1]))} comidas en ${dieta.length} días anotados`);
@@ -343,6 +366,7 @@ export function armarReporte(tablas, opciones = {}) {
   m.push(`- periodo: ${ini} a ${fin}`, `- rutina_activa: ${nombreRutina}`);
   const totalPos = semana.length ? semana.at(-1).total_posiciones : (rutina?.secuencia || []).length;
   m.push(`- rotacion: ${totalPos} días en secuencia; meta de ${meta} sesiones por semana`);
+  if (bloque) m.push(`- bloque: semana ${bloque.semana} de ${bloque.de}${bloque.descarga ? ' (descarga: una serie menos y 10 % menos peso; no evalúes progresión esta semana)' : ''}`);
   m.push(`- unidad_peso: ${u}`, `- peso_en_mancuernas: ${a.mancuernas.replace('_', ' ')}`, '- peso_con_barra: total (barra más discos de los dos lados)');
   m.push(`- sesiones_completadas: ${semana.length} de ${meta}`, '- rir: repeticiones en reserva (0 = al fallo)');
   m.push(`- respaldo_origen: ${a.origen || 'app'}`);
@@ -413,6 +437,7 @@ export function armarReporte(tablas, opciones = {}) {
     m.push(`- fc_reposo_promedio: ${fc.length ? num(rnd(prom(fc))) : 'sin datos'}`);
   } else m.push('- detalle_de_salud: omitido (nivel «solo disposición»)');
   m.push(`- peso_corporal_promedio: ${pesos.length ? `${num(rnd(prom(pesos), 1))} ${u}` : 'sin registros'}` + (pesoAnt.length && pesosSalud.length ? ` (semana anterior ${num(rnd(prom(pesoAnt), 1))})` : ''));
+  if (medidas.length) m.push(`- medidas_cm: ${medidas.join('; ')}`);
   m.push(cardio.length ? `- cardio: ${cardio.length} sesiones, ${num(suma(cardio))} min` : '- cardio: sin registros');
   if (lineaDieta) m.push(`- dieta: ${lineaDieta}`);
   else m.push(dieta.length ? `- dieta: ${suma(dieta.map((x) => x[0]))} de ${suma(dieta.map((x) => x[1]))} comidas en ${dieta.length} días anotados` : '- dieta: sin registros');

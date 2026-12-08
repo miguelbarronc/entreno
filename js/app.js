@@ -5,12 +5,13 @@ import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rut
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo, estadoLocal, copiaPrevia, deshacerRestauracion } from './respaldo.js';
 import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, reiniciarEstado, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir, leerModoAviso, guardarModoAviso, probarAviso } from './sesion.js';
 
-import { importarSugerenciasIA, sugerenciasIAPendientes } from './progresion.js';
+import { importarSugerenciasIA, sugerenciasIAPendientes, extraerSugerencias, estadoBloque } from './progresion.js';
+import { pantallaEditor } from './editor.js';
 import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.8.8';
+export const VERSION = '0.9.0';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -181,9 +182,11 @@ async function inicio() {
     const paso = sec[pos - 1];
     const dia = rutina.dias.find((d) => d.numero === paso.dia);
     const efectivas = dia.ejercicios.filter((e) => !e.calentamiento).reduce((s, e) => s + e.series, 0);
+    const bloque = await estadoBloque(new Date().toLocaleDateString('en-CA'));
     htmlSesion = `<div class="tarjeta">
       <div class="fila entre"><span class="tenue">Siguiente sesión · ${pos} de ${sec.length}</span>${etiquetaOrigen(dia.origen || rutina.origen)}</div>
       <h2>${esc(paso.etiqueta || dia.nombre)}</h2>
+      ${bloque ? `<p class="${bloque.descarga ? 'sug bajar' : 'tenue'}">${bloque.descarga ? '🔋 ' : ''}Bloque ${bloque.bloque} · semana ${bloque.semana} de ${bloque.de}${bloque.descarga ? ': semana de descarga (una serie menos y 10 % menos peso)' : ''}</p>` : ''}
       <p class="tenue">${dia.ejercicios.length} ejercicios · ${efectivas} series efectivas</p>
       ${listaEjercicios(dia.ejercicios)}
       <div class="fila" style="margin-top:10px">
@@ -204,7 +207,14 @@ async function inicio() {
   const textoResp = (dias === null ? 'Nunca has respaldado.' : dias === 0 ? 'Último respaldo: hoy.' : `Último respaldo: hace ${dias} día${dias === 1 ? '' : 's'}.`)
     + (sinResp ? ` ${sinResp} sesi${sinResp === 1 ? 'ón' : 'ones'} sin respaldar.` : '');
 
-  vista.innerHTML = `${htmlSesion}${htmlSalud}${htmlUlt}
+  // v0.9.0: aviso arriba si llevas 7 días o más sin respaldar (o nunca y ya hay sesiones). El archivo se arma antes del toque.
+  const urgeResp = (dias === null && sinResp > 0) || (dias !== null && dias >= 7);
+  let archivoResp = urgeResp ? await armarRespaldo(VERSION) : null;
+  const htmlAvisoResp = urgeResp ? `<div class="tarjeta aviso-resp"><div class="sug bajar">💾 ${esc(textoResp)}</div>
+      <p class="tenue">En Compartir elige Guardar en Archivos → Google Drive → ENTRENAMIENTO → RESPALDOS.</p>
+      <button class="btn ancho" id="resp-ahora">Respaldar ahora</button></div>` : '';
+
+  vista.innerHTML = `${htmlAvisoResp}${htmlSesion}${htmlSalud}${htmlUlt}
     <div class="tarjeta"><h2>Estado</h2>
       <div class="estado"><span class="punto ${alm.persistente ? 'ok' : 'alerta'}"></span>
         <div>${alm.persistente ? 'Almacenamiento persistente activo.' : 'Almacenamiento persistente sin confirmar.'}
@@ -218,6 +228,15 @@ async function inicio() {
   vista.querySelectorAll('[data-ir]').forEach((b) => (b.onclick = () => ir(b.dataset.ir)));
   conectarSalud(inicio);
   $('#compartir-ult')?.addEventListener('click', async () => avisoCompartir(await compartirTexto(textoUlt)));
+  $('#resp-ahora')?.addEventListener('click', async () => {
+    try {
+      if (archivoResp && await compartirRespaldo(archivoResp)) { aviso('Respaldo exportado.'); inicio(); }
+      else archivoResp = await armarRespaldo(VERSION);
+    } catch (e) {
+      aviso(`No se pudo exportar: ${e.message}`, 'error');
+      registrarError('inicio', e.message, e.stack);
+    }
+  });
   $('#persistir')?.addEventListener('click', async () => {
     const ok = await pedirPersistencia();
     aviso(ok ? 'Listo: el iPhone no borrará tus datos.' : 'El sistema no lo concedió. Asegúrate de abrirla desde el ícono.', ok ? '' : 'error');
@@ -307,6 +326,10 @@ async function rutinas() {
     <div class="tarjeta"><h2>Sugerencias de la IA</h2>
       <p class="tenue">Archivo <b>sugerencias_AAAA-MM-DD.json</b> de ENTRENAMIENTO → SUGERENCIAS. Se aplican en la siguiente sesión de cada ejercicio, en lugar de la sugerencia automática.</p>
       ${pendIA.length ? `<ul class="tenue">${pendIA.map((s) => `<li>${esc(s.ejercicio)}: ${esc(Array.isArray(s.propuesta.peso) ? s.propuesta.peso.join('/') : s.propuesta.peso)} ${esc(s.propuesta.unidad)} × ${esc(Array.isArray(s.propuesta.reps) ? s.propuesta.reps.join('-') : s.propuesta.reps)}</li>`).join('')}</ul>` : '<p class="tenue">Sin sugerencias pendientes.</p>'}
+      <button class="btn ancho" id="pegar-sug">Pegar sugerencias de la IA</button>
+      <p class="tenue">Copia la respuesta completa de la IA (o solo el bloque JSON) y toca el botón. También puedes elegir el archivo:</p>
+      <div id="caja-sug" class="oculto"><label for="txt-sug">Pega aquí la respuesta de la IA</label>
+        <textarea id="txt-sug" rows="4"></textarea><button class="btn peq" id="guardar-sug" style="margin-top:6px">Cargar</button></div>
       <input type="file" id="archivo-sug" accept="application/json,.json">
     </div>
     ${lista.length ? '' : '<p class="tenue">Todavía no hay rutinas.</p>'}
@@ -317,7 +340,8 @@ async function rutinas() {
         <h2 style="margin-top:8px">${esc(r.nombre)}</h2>
         <p class="tenue">${r.dias.length} días · rotación de ${r.secuencia.length} sesiones${r.estado ? ` · ${esc(r.estado.replaceAll('_', ' '))}` : ''}</p>
         ${r.cambios_vs_base?.length ? `<ul class="tenue">${r.cambios_vs_base.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
-        ${r.activa ? '' : `<button class="btn peq" data-activar="${r.id}">Usar esta rutina</button>`}
+        <div class="fila">${r.activa ? '' : `<button class="btn peq" data-activar="${r.id}">Usar esta rutina</button>`}
+          <button class="btn sec peq" data-editar="${r.id}">Editar</button></div>
         <details><summary>Ver sesiones</summary>
           ${r.secuencia.map((s) => {
             const d = r.dias.find((x) => x.numero === s.dia);
@@ -353,6 +377,26 @@ async function rutinas() {
       ev.target.value = '';
     }
   };
+  const cargarSug = async (texto) => {
+    try {
+      const res = await importarSugerenciasIA(extraerSugerencias(texto));
+      aviso(`${res.cargadas} sugerencias cargadas${res.noEncontrados.length ? `. No encontré: ${res.noEncontrados.join(', ')}` : '.'}`, res.noEncontrados.length ? 'error' : '');
+      rutinas();
+    } catch (e) {
+      aviso(e.message, 'error');
+      registrarError('rutinas', e.message, e.stack);
+    }
+  };
+  $('#pegar-sug').onclick = async () => {
+    let texto = '';
+    try { texto = await navigator.clipboard.readText(); } catch (_) { /* sin permiso: se pega a mano */ }
+    if (texto.includes('sugerencias_v1')) return cargarSug(texto);
+    $('#caja-sug').classList.remove('oculto');
+    $('#txt-sug').focus();
+    aviso('No encontré sugerencias en lo copiado. Pégalas en el cuadro.', 'error');
+  };
+  $('#guardar-sug').onclick = () => cargarSug($('#txt-sug').value);
+  vista.querySelectorAll('[data-editar]').forEach((b) => (b.onclick = () => pantallaEditor(Number(b.dataset.editar), { vista, $, esc, aviso, confirmar, volver: rutinas })));
   vista.querySelectorAll('[data-activar]').forEach((b) => (b.onclick = async () => {
     const r = lista.find((x) => x.id === Number(b.dataset.activar));
     if (await confirmar(`¿Usar "${r.nombre}"? La siguiente sesión vuelve a la 1 de su rotación.`, 'Usar')) {
@@ -444,6 +488,10 @@ async function ajustes() {
   const [alm, errores, ultimoResp, unidad, previa, sistema] = await Promise.all([estadoAlmacenamiento(), todos('errores'), leerConfig('ultimo_respaldo_at'), leerConfig('unidad_peso', 'kg'), copiaPrevia(), leerSistema()]);
   const sinResp = (await estadoLocal(ultimoResp)).posteriores;
   const modoAviso = await leerModoAviso();
+  const [barra, aprox, meso] = await Promise.all([leerConfig('barra', { kg: 20, lb: 45 }), leerConfig('calentamiento_auto', true), leerConfig('mesociclo', null)]);
+  const hoyIso = new Date().toLocaleDateString('en-CA');
+  const bloque = await estadoBloque(hoyIso);
+  const BARRAS = unidad === 'lb' ? [45, 35, 25, 20, 15] : [20, 15, 10, 7];
   // El archivo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
   let respaldo = await armarRespaldo(VERSION);
   const textoErrores = errores.slice().reverse().map((e) => `${e.fecha_hora} [${e.pantalla}] ${e.mensaje}${e.detalle ? `\n  ${e.detalle.split('\n').slice(0, 3).join('\n  ')}` : ''}`).join('\n');
@@ -464,6 +512,21 @@ async function ajustes() {
         <button data-m="normal" class="${modoAviso === 'normal' ? 'sel' : ''}">Normal</button>
       </div>
       <button class="btn sec peq" id="probar-aviso" style="margin-top:10px">Probar: suena en 5 segundos</button>
+    </div>
+    <div class="tarjeta"><h2>Barra y discos</h2>
+      <p class="tenue">Con barra anotas el peso total; en la sesión verás qué discos poner por lado. Elige cuánto pesa la barra que usas.</p>
+      <label for="barra">Peso de la barra (${unidad})</label>
+      <select id="barra">${BARRAS.map((b) => `<option value="${b}" ${Number(barra[unidad]) === b ? 'selected' : ''}>${b} ${unidad}</option>`).join('')}</select>
+      <label class="fila" style="margin-top:12px;gap:8px"><input type="checkbox" id="aprox" ${aprox ? 'checked' : ''} style="width:auto">
+        Mostrar series de aproximación (calentamiento) en los ejercicios básicos</label>
+    </div>
+    <div class="tarjeta"><h2>Bloques y descarga</h2>
+      <p class="tenue">Un bloque dura varias semanas; la última es de <b>descarga</b>: la app quita una serie por ejercicio y sugiere 10 % menos peso. Al terminar empieza otro bloque igual.</p>
+      ${bloque ? `<p>Bloque ${bloque.bloque} · semana <b>${bloque.semana} de ${bloque.de}</b>${bloque.descarga ? ' · <b>descarga</b>' : ''}</p>` : '<p class="tenue">Sin bloque activo.</p>'}
+      <label for="meso-sem">Semanas por bloque (incluida la de descarga)</label>
+      <select id="meso-sem">${[4, 5, 6, 8].map((n) => `<option ${n === (meso?.semanas || 5) ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <div class="fila" style="margin-top:10px"><button class="btn peq" id="meso-ini">${meso ? 'Reiniciar: empieza esta semana' : 'Empezar bloque esta semana'}</button>
+        ${meso ? '<button class="btn sec peq" id="meso-quitar">Quitar bloques</button>' : ''}</div>
     </div>
     <div class="tarjeta"><h2>Unidad de alimentos</h2>
       <p class="tenue">Cómo ves las cantidades del plan. Solo se convierten gramos y mililitros; piezas, tazas y rebanadas se quedan igual.</p>
@@ -534,6 +597,32 @@ async function ajustes() {
       ? 'En 5 segundos suenan los pitidos. Pon el iPhone en silencio o bloquea la pantalla para comprobarlo.'
       : 'En 5 segundos suenan los pitidos (deja la app abierta y el iPhone con sonido).'));
   };
+  $('#barra').onchange = async (ev) => {
+    await escribirConfig('barra', { ...barra, [unidad]: Number(ev.target.value) });
+    aviso(`Barra de ${ev.target.value} ${unidad}.`);
+  };
+  $('#aprox').onchange = async (ev) => {
+    await escribirConfig('calentamiento_auto', ev.target.checked);
+    aviso(ev.target.checked ? 'Verás las series de aproximación.' : 'Sin series de aproximación.');
+  };
+  $('#meso-sem').onchange = async (ev) => {
+    if (!meso) return;
+    await escribirConfig('mesociclo', { ...meso, semanas: Number(ev.target.value) });
+    aviso(`Bloques de ${ev.target.value} semanas.`);
+    ajustes();
+  };
+  $('#meso-ini').onclick = async () => {
+    const d = new Date(`${hoyIso}T12:00:00`);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    await escribirConfig('mesociclo', { inicio: d.toLocaleDateString('en-CA'), semanas: Number($('#meso-sem').value) });
+    aviso(`Bloque iniciado: esta es la semana 1 de ${$('#meso-sem').value}.`);
+    ajustes();
+  };
+  $('#meso-quitar')?.addEventListener('click', async () => {
+    await escribirConfig('mesociclo', null);
+    aviso('Sin bloques: no habrá semanas de descarga automáticas.');
+    ajustes();
+  });
   $('#sistema-pref').onclick = async (ev) => {
     const s = ev.target.closest('[data-s]')?.dataset.s;
     if (!s) return;

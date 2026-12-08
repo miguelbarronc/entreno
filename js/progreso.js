@@ -4,6 +4,8 @@ import { lineas, barrasObjetivo, columnas, COLORES } from './graficas.js';
 import { textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
 import { armarReporte } from './reporte.js';
 import { leerTablas } from './respaldo.js';
+import { semanasDieta } from './alimentacion.js';
+import { guardar as guardarFila } from './db.js';
 
 let ctx = null;
 export function configurarProgreso(c) { ctx = c; }
@@ -37,7 +39,7 @@ async function datos() {
   };
 }
 
-const PESTANAS = [['historial', 'Historial'], ['reporte', 'Reporte'], ['ejercicio', 'Ejercicios'], ['volumen', 'Volumen'], ['records', 'Récords'], ['cuerpo', 'Cuerpo']];
+const PESTANAS = [['historial', 'Historial'], ['reporte', 'Reporte'], ['ejercicio', 'Ejercicios'], ['volumen', 'Volumen'], ['records', 'Récords'], ['dieta', 'Dieta'], ['cuerpo', 'Cuerpo']];
 let pestana = 'historial';
 
 export async function pantallaProgreso(tab = pestana) {
@@ -49,11 +51,11 @@ export async function pantallaProgreso(tab = pestana) {
   const d = await datos();
   const cont = $('#prog');
   try {
-    if (!d.sesiones.length && tab !== 'cuerpo' && tab !== 'reporte') {
+    if (!d.sesiones.length && !['cuerpo', 'reporte', 'dieta'].includes(tab)) {
       cont.innerHTML = '<div class="tarjeta"><h2>Aún no hay sesiones</h2><p class="tenue">Cuando termines tu primera sesión, aquí verás tu historial, gráficas y récords.</p></div>';
       return;
     }
-    await { historial, ejercicio, volumen, records, cuerpo, reporte }[tab](cont, d, esc);
+    await { historial, ejercicio, volumen, records, cuerpo, reporte, dieta: dietaProg }[tab](cont, d, esc);
   } catch (e) {
     cont.innerHTML = `<div class="tarjeta"><p class="tenue">Error: ${esc(e.message)}</p></div>`;
     registrarError('progreso', e.message, e.stack);
@@ -306,6 +308,29 @@ async function records(cont, d, esc) {
       <span>Mayor volumen <b>${fmt(r.vol)}</b> <small>${f(r.vf)}</small></span></div></li>`).join('')}</ul></div>`;
 }
 
+// ---------- Dieta: apego y agua de 8 semanas (v0.9.0) ----------
+async function dietaProg(cont, d, esc) {
+  const r = await semanasDieta(8);
+  if (!r) { cont.innerHTML = '<div class="tarjeta"><h2>Sin plan de alimentación</h2><p class="tenue">Carga el plan del coach en Dieta → Plan.</p></div>'; return; }
+  const et = (s) => new Date(`${s}T12:00:00`).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+  const con = r.semanas.filter((s) => s.pct !== null);
+  const prom = con.length ? Math.round(con.reduce((a, s) => a + s.pct, 0) / con.length) : null;
+  cont.innerHTML = `<div class="tarjeta"><h2>Apego a la dieta</h2>
+      <div class="kpis"><div><b>${r.semanas.at(-1).pct ?? '—'}${r.semanas.at(-1).pct !== null ? '%' : ''}</b><span>esta semana</span></div>
+        <div><b>${prom ?? '—'}${prom !== null ? '%' : ''}</b><span>promedio 8 semanas</span></div>
+        <div><b>${r.semanas.at(-1).dias}</b><span>días marcados esta semana</span></div></div>
+      <div id="g-apego"></div>
+      <p class="tenue">Por semana, de los días que marcaste: comida hecha = 1, con cambios = ½, no hecha o sin marcar = 0.</p></div>
+    <div class="tarjeta"><h2>Agua</h2><div id="g-agua"></div>
+      <p class="tenue">Promedio al día de los días con registro${r.metaAgua ? `; meta ${Number(r.metaAgua).toLocaleString('es-MX')} ml` : ''}.</p></div>
+    <p class="tenue">Plan: ${esc(r.dieta.nombre)}</p>`;
+  columnas(cont.querySelector('#g-apego'), { meta: 80, barras: r.semanas.map((s) => ({ etiqueta: et(s.ini), valor: s.pct ?? 0 })) });
+  columnas(cont.querySelector('#g-agua'), { meta: r.metaAgua || null, barras: r.semanas.map((s) => ({ etiqueta: et(s.ini), valor: s.agua ?? 0 })) });
+}
+
+// ---------- Medidas corporales (v0.9.0) ----------
+export const MEDIDAS = [['cintura_cm', 'Cintura'], ['pecho_cm', 'Pecho'], ['brazo_cm', 'Brazo'], ['muslo_cm', 'Muslo'], ['cadera_cm', 'Cadera']];
+
 // ---------- Cuerpo (Apple Salud) ----------
 async function cuerpo(cont, d) {
   const desde = new Date(); desde.setDate(desde.getDate() - 90);
@@ -321,7 +346,17 @@ async function cuerpo(cont, d) {
     const ventana = peso.filter((q) => q.x <= p.x && q.x > new Date(p.x.getTime() - 7 * 86400000));
     return { x: p.x, y: Math.round((ventana.reduce((t, q) => t + q.y, 0) / ventana.length) * 10) / 10 };
   });
-  cont.innerHTML = `<div class="tarjeta"><h2>Peso corporal</h2><div id="g-peso"></div></div>
+  const todasMed = await todos('medidas');
+  const hoyIso = new Date().toLocaleDateString('en-CA');
+  const ultimaDe = (t) => todasMed.filter((m) => m.tipo === t).sort((a, b) => a.fecha.localeCompare(b.fecha)).at(-1);
+  const ultFecha = MEDIDAS.map(([t]) => ultimaDe(t)?.fecha).filter(Boolean).sort().at(-1);
+  const diasUlt = ultFecha ? Math.round((new Date(`${hoyIso}T12:00:00`) - new Date(`${ultFecha}T12:00:00`)) / 86400000) : null;
+  cont.innerHTML = `<div class="tarjeta"><h2>Medidas (cm)</h2>
+      <p class="tenue">${diasUlt === null ? 'Aún no hay medidas. Tómalas cada 2 semanas, en ayunas y en el mismo lugar.' : `Últimas: hace ${diasUlt} día${diasUlt === 1 ? '' : 's'}${diasUlt >= 14 ? ' · ya toca medir' : ''}.`}</p>
+      <div class="med-campos">${MEDIDAS.map(([t, n]) => { const u = ultimaDe(t); return `<label>${n}<input type="number" inputmode="decimal" step="0.1" min="10" max="250" data-med="${t}" placeholder="${u ? u.valor : 'cm'}"></label>`; }).join('')}</div>
+      <button class="btn peq" id="med-guardar" style="margin-top:8px">Guardar medidas de hoy</button>
+      <div id="g-med" style="margin-top:10px"></div></div>
+    <div class="tarjeta"><h2>Peso corporal</h2><div id="g-peso"></div></div>
     <div class="tarjeta"><h2>Sueño</h2><div id="g-sueno"></div></div>
     <div class="tarjeta"><h2>VFC</h2><div id="g-vfc"></div></div>
     <p class="tenue">Últimos 90 días, desde Apple Salud (Inicio → Leer Salud). El peso incluye el que capturas a mano en Dieta.</p>`;
@@ -334,4 +369,23 @@ async function cuerpo(cont, d) {
   });
   lineas(cont.querySelector('#g-sueno'), { unidad: 'horas', series: [{ nombre: 'Sueño', color: COLORES.serie1, puntos: serie('sueno_h') }].filter((s) => s.puntos.length) });
   lineas(cont.querySelector('#g-vfc'), { unidad: 'ms', series: [{ nombre: 'VFC', color: COLORES.serie1, puntos: serie('vfc_ms') }].filter((s) => s.puntos.length) });
+  const colores = [COLORES.serie1, COLORES.serie2, '#3fb68b', '#c9a227', '#a86bd8'];
+  lineas(cont.querySelector('#g-med'), {
+    unidad: 'cm',
+    series: MEDIDAS.map(([t, n], k) => ({ nombre: n, color: colores[k], puntos: todasMed.filter((m) => m.tipo === t).map((m) => ({ x: new Date(`${m.fecha}T12:00:00`), y: m.valor })).sort((a, b) => a.x - b.x) }))
+      .filter((s) => s.puntos.length),
+  });
+  cont.querySelector('#med-guardar').onclick = async () => {
+    let n = 0;
+    for (const inp of cont.querySelectorAll('[data-med]')) {
+      const v = Number(String(inp.value).replace(',', '.'));
+      if (!inp.value || !(v >= 10 && v <= 250)) continue;
+      const previa = todasMed.find((m) => m.tipo === inp.dataset.med && m.fecha === hoyIso);
+      await guardarFila('medidas', { ...(previa || {}), fecha: hoyIso, tipo: inp.dataset.med, valor: Math.round(v * 10) / 10, unidad: 'cm' });
+      n++;
+    }
+    if (!n) return ctx.aviso('Escribe al menos una medida en cm.', 'error');
+    ctx.aviso(`${n} medida${n === 1 ? '' : 's'} guardada${n === 1 ? '' : 's'}.`);
+    pantallaProgreso('cuerpo');
+  };
 }

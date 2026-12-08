@@ -127,6 +127,39 @@ export async function importarSugerenciasIA(datos) {
   return { cargadas, noEncontrados };
 }
 
+// v0.9.0: sugerencias pegadas desde el chat de la IA. Acepta la respuesta completa: busca el bloque JSON
+// (con o sin ```json) que traiga "sugerencias_v1" y lo lee.
+export function extraerSugerencias(texto) {
+  const t = String(texto || '');
+  const candidatos = [];
+  for (const m of t.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidatos.push(m[1]);
+  const ini = t.indexOf('{'), fin = t.lastIndexOf('}');
+  if (ini >= 0 && fin > ini) candidatos.push(t.slice(ini, fin + 1));
+  for (const c of candidatos) {
+    try {
+      const d = JSON.parse(c.trim());
+      if (d?.formato === 'sugerencias_v1') return d;
+    } catch (_) { /* sigue con el siguiente */ }
+  }
+  throw new Error('No encontré el bloque de sugerencias (formato "sugerencias_v1") en lo que pegaste.');
+}
+
+// v0.9.0: bloque de entrenamiento (mesociclo). config 'mesociclo' = { inicio: lunes AAAA-MM-DD, semanas: N }.
+// La última semana de cada bloque es de descarga; al terminarla empieza otro bloque igual.
+export function calcularBloque(meso, fechaIso) {
+  if (!meso?.inicio || !(meso.semanas >= 2)) return null;
+  const d0 = new Date(`${meso.inicio}T12:00:00`), d = new Date(`${fechaIso}T12:00:00`);
+  const dias = Math.round((d - d0) / 86400000);
+  if (dias < 0) return null;
+  const semana = (Math.floor(dias / 7) % meso.semanas) + 1;
+  return { semana, de: meso.semanas, descarga: semana === meso.semanas, bloque: Math.floor(dias / 7 / meso.semanas) + 1 };
+}
+
+export async function estadoBloque(fechaIso) {
+  const fila = (await todos('config')).find((c) => c.clave === 'mesociclo');
+  return calcularBloque(fila?.valor, fechaIso);
+}
+
 export async function sugerenciasIAPendientes() {
   return (await todos('sugerencias')).filter((s) => s.origen === 'IA' && s.estado === 'pendiente');
 }

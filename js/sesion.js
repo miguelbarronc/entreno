@@ -2,7 +2,8 @@
 // Cada serie se guarda al tocar ✓, así que si iOS cierra la app no se pierde nada.
 import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError, normalizar, porIndice } from './db.js';
 import { textoEsquema } from './rutinas.js';
-import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado } from './progresion.js';
+import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado, estadoBloque } from './progresion.js';
+import { itemsEntreno, alternarItemEntreno } from './alimentacion.js';
 import { disposicion } from './salud.js';
 import { areasDe } from './catalogo.js';
 
@@ -51,11 +52,15 @@ export async function iniciarSesion(rutina, pos) {
   desbloquearAudio();
   const paso = rutina.secuencia[pos - 1];
   const dia = rutina.dias.find((d) => d.numero === paso.dia);
+  // v0.9.0: en la semana de descarga del bloque, una serie menos por ejercicio (mínimo 1) solo en esta sesión.
+  const bloque = await estadoBloque(hoy());
+  const plan = bloque?.descarga ? dia.ejercicios.map((e) => (e.calentamiento ? e : { ...e, series: Math.max(1, e.series - 1), series_rutina: e.series })) : dia.ejercicios;
   const sesion = {
     rutina_id: rutina.id, rutina_nombre: rutina.nombre, origen: dia.origen || rutina.origen,
     dia_numero: dia.numero, etiqueta: paso.etiqueta || dia.nombre,
     posicion: pos, total_posiciones: rutina.secuencia.length,
-    plan: dia.ejercicios, fecha: hoy(), inicio_at: new Date().toISOString(), estado: 'en_curso',
+    ...(bloque ? { bloque: { semana: bloque.semana, de: bloque.de, descarga: bloque.descarga } } : {}),
+    plan, fecha: hoy(), inicio_at: new Date().toISOString(), estado: 'en_curso',
     descanso_inicio_at: null, descanso_objetivo_seg: null, descanso_ejercicio_id: null, descanso_avisado: false,
     borrador: {}, extras: {}, unidad: await leerConfig('unidad_peso', 'kg'),
   };
@@ -107,7 +112,14 @@ async function cargar(sesion) {
     // La sugerencia se calcula una vez al abrir la sesión y se conserva (no cambia mientras entrenas).
     if (!(i in sesion.sugerencias)) {
       const ia = e.calentamiento ? null : iaPend.find((s) => s.ejercicio_id === e.ejercicio_id);
-      sesion.sugerencias[i] = ia ? desdeIA(ia, e, u) : sugerir(e, sesiones, u, incKg, opc);
+      let sg = ia ? desdeIA(ia, e, u) : sugerir(e, sesiones, u, incKg, opc);
+      // Semana de descarga: 10 % menos peso, redondeado al incremento del ejercicio (la IA tampoco sube esta semana).
+      if (sesion.bloque?.descarga && sg && !e.calentamiento) {
+        const paso = incEn(incKg, sg.unidad);
+        sg = { ...sg, tipo: 'bajar', pesos: sg.pesos.map((p) => Math.max(0, Math.round((Math.round((p * 0.9) / paso) * paso) * 100) / 100)),
+          motivo: 'Semana de descarga: 10 % menos peso y una serie menos. Técnica y recuperación.' };
+      }
+      sesion.sugerencias[i] = sg;
     }
     const sg = sesion.sugerencias[i];
     const sgPeso = (j) => (sg && sg.pesos[j] !== undefined ? convertir(sg.pesos[j], sg.unidad, u) : undefined);
@@ -130,9 +142,68 @@ async function cargar(sesion) {
         rir: e.calentamiento ? null : (b?.rir ?? 2),
       });
     }
-    bloques.push({ e, incKg, sg, inc: incEn(incKg, u), ultima, mejor, filas, editando: new Set() });
+    // Historial del ejercicio para verlo dentro de la sesión (últimas 5 veces).
+    const hist = [];
+    for (const ser of sesiones.slice(0, 5)) {
+      const ses = await obtener('sesiones', ser[0].sesion_id);
+      hist.push({ fecha: ses?.fecha || '', series: ser });
+    }
+    const c = catalogo.get(e.ejercicio_id) || {};
+    bloques.push({ e, incKg, sg, inc: incEn(incKg, u), ultima, mejor, filas, editando: new Set(), hist, equipo: c.equipo || '', tipoEj: c.tipo || '' });
   }
-  S = { sesion, bloques, catalogo: [...catalogo.values()].filter((x) => x.activo !== false) };
+  const [barra, aprox] = await Promise.all([leerConfig('barra', { kg: 20, lb: 45 }), leerConfig('calentamiento_auto', true)]);
+  S = { sesion, bloques, catalogo: [...catalogo.values()].filter((x) => x.activo !== false), barra, aprox };
+}
+
+// ---------- discos por lado (v0.9.0) ----------
+// Con barra se anota el peso TOTAL; esto dice qué poner en cada lado. Solo para ejercicios de equipo «barra».
+const DISCOS = { lb: [45, 35, 25, 10, 5, 2.5], kg: [25, 20, 15, 10, 5, 2.5, 1.25] };
+function textoDiscos(peso, u) {
+  const barra = Number(S?.barra?.[u] ?? (u === 'lb' ? 45 : 20));
+  const p = num(peso);
+  if (!(p > barra)) return p > 0 && p < barra ? `Menos que la barra (${barra} ${u})` : '';
+  let lado = (p - barra) / 2;
+  const usados = [];
+  for (const d of DISCOS[u]) while (lado >= d - 0.001) { usados.push(d); lado -= d; }
+  return `Por lado: ${usados.map(kg).join(' + ') || '—'}${lado > 0.01 ? ` (faltan ${kg(Math.round(lado * 100) / 100)})` : ''} · barra ${barra}`;
+}
+
+// ---------- calentamiento de aproximación (v0.9.0) ----------
+// Para los básicos sin series: 50 % × 8, 70 % × 5, 85 % × 3 del peso de trabajo. No se registran ni cuentan en el volumen.
+function textoAprox(b) {
+  if (!S.aprox || b.tipoEj !== 'basico' || b.e.calentamiento || b.filas.some((f) => f.hecha)) return '';
+  const p = num(b.filas[0]?.peso);
+  if (!(p > 0)) return '';
+  const r = (x) => kg(Math.max(0, Math.round(Math.round(x / b.inc) * b.inc * 100) / 100));
+  return `🔥 Aproximación (no cuenta): ${r(p * 0.5)}×8 · ${r(p * 0.7)}×5 · ${r(p * 0.85)}×3 ${S.sesion.unidad}`;
+}
+
+// ---------- historial del ejercicio dentro de la sesión (v0.9.0) ----------
+function htmlHist(b) {
+  const u = S.sesion.unidad;
+  if (!b.hist.length) return '<div class="hist"><span class="tenue">Sin sesiones anteriores de este ejercicio.</span></div>';
+  return `<div class="hist">${b.hist.map((h) => {
+    const f = h.fecha ? new Date(`${h.fecha}T12:00:00`).toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+    const rir = h.series.map((s) => (s.rir === null || s.rir === undefined ? '—' : s.rir)).join(',');
+    return `<div class="hist-f"><span class="tenue">${ctx.esc(f)}</span> ${h.series.map((s) => `${kg(pesoEn(s, u))}×${s.reps}`).join(', ')} ${u} <small class="tenue">RIR ${rir}</small></div>`;
+  }).join('')}</div>`;
+}
+
+// ---------- pre y post-entreno (v0.9.0) ----------
+async function pintarDietaEntreno() {
+  const nodo = document.getElementById('dieta-entreno');
+  if (!nodo) return;
+  let items = [];
+  try { items = await itemsEntreno(); } catch (_) { items = []; }
+  if (!items.length) { nodo.innerHTML = ''; return; }
+  const { esc } = ctx;
+  const fila = (x) => `<li><div class="ali-fila"><div><div class="ej-nombre">${esc(x.titulo)}</div>${x.detalle ? `<div class="ej-detalle">${esc(x.detalle)}</div>` : ''}</div>
+      <div class="tomas"><button data-acc="ali" data-tipo="${x.tipo}" data-clave="${esc(String(x.clave))}" class="${x.hecha ? 'sel' : ''}" aria-label="Marcar ${esc(x.titulo)}">✓</button></div></div></li>`;
+  const pre = items.filter((x) => x.momento === 'pre'), post = items.filter((x) => x.momento === 'post');
+  nodo.innerHTML = `<div class="tarjeta"><h2>Pre y post-entreno</h2>
+    ${pre.length ? `<h3>Antes</h3><ul class="lista">${pre.map(fila).join('')}</ul>` : ''}
+    ${post.length ? `<h3>Después</h3><ul class="lista">${post.map(fila).join('')}</ul>` : ''}
+    <p class="tenue">Se marca igual que en Dieta. Para «con cambios» o «no hecha», usa Dieta.</p></div>`;
 }
 
 // ---------- pantalla ----------
@@ -148,12 +219,14 @@ export async function pantallaSesion(sesion) {
       <div class="avance"><i id="avance-barra"></i></div>
       <p class="tenue" id="avance-texto"></p>
       ${sesion.disposicion?.frenar ? `<div class="sug mantener">🛌 Recuperación baja: ${esc(sesion.disposicion.alertas.join(', '))}. Hoy no se sugiere subir peso.</div>` : ''}
+      ${sesion.bloque?.descarga ? `<div class="sug bajar">🔋 Semana de descarga (${sesion.bloque.semana} de ${sesion.bloque.de}): una serie menos por ejercicio y 10 % menos peso.</div>` : ''}
       <div class="fila entre" style="margin-top:8px"><span class="tenue">Aviso de descanso</span>
         <button class="btn sec peq" data-acc="modo-aviso" id="modo-aviso">${textoModoAviso()}</button></div>
       <div class="fila entre" style="margin-top:8px"><span class="tenue" id="salud-ses">${esc(textoSalud(sesion.disposicion))}</span>
         <button class="btn sec peq" id="leer-salud">Leer Salud</button></div>
       ${ctx.htmlPegarSalud || ''}
     </div>
+    <div id="dieta-entreno"></div>
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
     <div id="cardio-ses"></div>
     <div class="tarjeta"><h2>Agregar al final</h2>
@@ -172,6 +245,7 @@ export async function pantallaSesion(sesion) {
   pintarCardio();
   pintarAgregarOtro();
   pintarAvance();
+  pintarDietaEntreno();
 
   vista.onclick = alTocar;
   vista.oninput = alEscribir;
@@ -303,14 +377,16 @@ function pintarBloque(i) {
   const estHtml = sg?.estancado ? '<div class="sug bajar">⚠️ 3 sesiones sin mejorar. Prueba bajar 10 % y volver a subir, o pide a tu coach una variante.</div>' : '';
   const html = `
     <div class="tarjeta ej ${e.calentamiento ? 'calent' : ''} ${e.biserie ? 'biserie' : ''} ${hechas === b.filas.length ? 'completo' : ''}">
-      <div class="ej-nombre">${esc(e.nombre)}</div>
-      <div class="ej-detalle">${textoEsquema(e)}${e.unilateral === true ? ' · por lado' : ''} · descanso ${e.descanso_seg >= 120 ? '2 min' : `${e.descanso_seg || 90} s`}${e.biserie ? ` · biserie ${esc(e.biserie)}` : ''}</div>
+      <button class="ej-nombre ej-boton" data-acc="hist" data-i="${i}" aria-expanded="${b.verHist ? 'true' : 'false'}">${esc(e.nombre)} <span class="tenue">${b.verHist ? '▴' : '▾'}</span></button>
+      ${b.verHist ? htmlHist(b) : ''}
+      <div class="ej-detalle">${textoEsquema(e)}${e.series_rutina ? ` <span class="tenue">(rutina: ${e.series_rutina})</span>` : ''}${e.unilateral === true ? ' · por lado' : ''} · descanso ${e.descanso_seg >= 120 ? '2 min' : `${e.descanso_seg || 90} s`}${e.biserie ? ` · biserie ${esc(e.biserie)}` : ''}</div>
       ${e.sustituye ? `<div class="ej-detalle">🔁 Solo por hoy, en lugar de <b>${esc(e.sustituye.nombre)}</b></div>` : ''}
       ${e.agregado ? '<div class="ej-detalle">➕ Agregado solo por hoy</div>' : ''}
       ${e.notas ? `<div class="ej-detalle">📝 ${esc(e.notas)}</div>` : ''}
       ${e.alternativa ? `<div class="ej-detalle">↔ ${esc(e.alternativa)}</div>` : ''}
       <div class="ej-detalle ultima">${ult}</div>
       ${sgHtml}${estHtml}
+      ${textoAprox(b) ? `<div class="ej-detalle aprox">${textoAprox(b)}</div>` : ''}
       ${b.filas.map((f, j) => filaHtml(i, j, f)).join('')}
       <div class="fila" style="margin-top:6px">
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
@@ -572,6 +648,7 @@ function filaHtml(i, j, f) {
       <div class="paso"><button data-acc="peso-" data-i="${i}" data-j="${j}">−</button><input data-campo="peso" data-i="${i}" data-j="${j}" inputmode="decimal" value="${f.peso}" aria-label="Peso"><button data-acc="peso+" data-i="${i}" data-j="${j}">+</button><span class="u">${S.sesion.unidad}</span></div>
       <div class="paso"><button data-acc="reps-" data-i="${i}" data-j="${j}">−</button><input data-campo="reps" data-i="${i}" data-j="${j}" inputmode="numeric" value="${f.reps}" aria-label="Repeticiones"><button data-acc="reps+" data-i="${i}" data-j="${j}">+</button><span class="u">reps</span></div>
     </div>
+    ${b.equipo === 'barra' ? `<div class="discos tenue" id="discos-${i}-${j}">${textoDiscos(f.peso, S.sesion.unidad)}</div>` : ''}
     <div class="fila entre" style="margin-top:6px">${rir}<button class="btn listo" data-acc="hecha" data-i="${i}" data-j="${j}">✓</button></div>
   </div>`;
 }
@@ -616,6 +693,8 @@ function alEscribir(ev) {
   const i = Number(el.dataset.i), j = Number(el.dataset.j);
   S.bloques[i].filas[j][el.dataset.campo] = el.value;
   guardarBorrador(i, j);
+  const dsc = el.dataset.campo === 'peso' && document.getElementById(`discos-${i}-${j}`);
+  if (dsc) dsc.textContent = textoDiscos(el.value, S.sesion.unidad);
 }
 
 async function alTocar(ev) {
@@ -646,6 +725,12 @@ async function alTocar(ev) {
     }
     if (acc === 'agregar-fin') return agregarAlFinal(Number(el.dataset.k));
     if (acc === 'agregar-cardio' || acc?.startsWith('cardio-')) return accionCardio(acc, Number(el.dataset.k));
+    if (acc === 'hist') { b.verHist = !b.verHist; return pintarBloque(i); }
+    if (acc === 'ali') {
+      const clave = el.dataset.tipo === 'comida' ? Number(el.dataset.clave) : el.dataset.clave;
+      await alternarItemEntreno(el.dataset.tipo, clave);
+      return pintarDietaEntreno();
+    }
     if (acc === 'quitar') return quitar(i);
     if (acc === 'deshacer-quitar') return deshacerQuitar(i);
     if (acc === 'motivo') return ponerMotivo(i, el.dataset.m);
