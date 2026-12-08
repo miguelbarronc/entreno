@@ -1163,6 +1163,7 @@ export async function textoResumen(sesionId) {
     lineas.push(`${e.calentamiento ? '_Calentamiento_ ' : ''}*${e.nombre}*`);
     lineas.push(`   ${detalle}`);
   }
+  lineas.push(...(await lineasSaludYDieta(s, u)));
   const quitados = (s.plan || []).filter((e) => e.omitido && !e.agregado);
   if (quitados.length) lineas.push('', `⏭ No hice hoy: ${quitados.map((e) => `${e.nombre}${e.omitido.motivo ? ` (${e.omitido.motivo.toLowerCase()})` : ''}`).join(', ')}`);
   if (s.cardio?.length) lineas.push('', `🏃 Cardio: ${s.cardio.map((c) => `${c.tipo} ${c.min} min`).join(', ')}`);
@@ -1170,6 +1171,56 @@ export async function textoResumen(sesionId) {
   for (const m of molestias) lineas.push(`⚠️ Molestia: ${m.zona_cuerpo} ${m.intensidad}/10${m.descripcion ? ` (${m.descripcion})` : ''}`);
   lineas.push('', '_Registrado con Entreno_');
   return lineas.join('\n');
+}
+
+// v0.8.8: Salud del día de la sesión y alimentación del día anterior (el de hoy apenas empieza a las 6 a. m.).
+// Nunca lleva el ciclo (ya no existe en la app). Si no hay datos, no agrega nada.
+async function lineasSaludYDieta(s, u) {
+  const out = [];
+  const [salud, medidas, dietas] = await Promise.all([todos('salud'), todos('medidas'), todos('dietas')]);
+  const del = (tipo) => salud.find((x) => x.fecha === s.fecha && x.tipo === tipo)?.valor;
+  const sueno = del('sueno_h'), vfc = del('vfc_ms'), fc = del('fc_reposo');
+  let peso = del('peso_kg');
+  peso = peso !== undefined ? kg(deKg(peso, u)) : (() => {
+    const m = medidas.filter((x) => x.tipo === 'peso_kg' && x.fecha === s.fecha).at(-1);
+    return m ? kg(m.unidad === u && m.peso_ingresado != null ? m.peso_ingresado : deKg(m.valor, u)) : undefined;
+  })();
+  const partes = [];
+  if (sueno !== undefined) partes.push(`sueño ${sueno} h`);
+  if (vfc !== undefined) partes.push(`VFC ${vfc} ms`);
+  if (fc !== undefined) partes.push(`FC reposo ${fc} lpm`);
+  if (peso !== undefined) partes.push(`peso ${peso} ${u}`);
+  if (partes.length || s.disposicion?.frenar) {
+    out.push('', `💤 *Salud hoy:* ${partes.join(' · ') || 'sin datos'}`);
+    if (s.disposicion?.frenar) out.push(`   🛌 Recuperación baja: ${(s.disposicion.alertas || []).join(', ')}`);
+  }
+  const plan = dietas.find((d) => d.activa);
+  if (plan) {
+    const d = new Date(`${s.fecha}T12:00:00`); d.setDate(d.getDate() - 1);
+    const p = (n) => String(n).padStart(2, '0');
+    const ayer = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    const regs = (await todosPorIndice('registro_comidas', 'fecha', ayer)).filter((r) => r.dieta_id === plan.id);
+    if (regs.length) {
+      const com = regs.filter((r) => r.tipo === 'comida');
+      const h = com.filter((r) => r.estado === 'hecha').length, c = com.filter((r) => r.estado === 'cambios').length, n = com.filter((r) => r.estado === 'no').length;
+      const total = plan.comidas.length;
+      const agua = regs.filter((r) => r.tipo === 'agua').reduce((a, r) => a + (r.ml || 0), 0);
+      const supT = regs.filter((r) => r.tipo === 'suplemento').length;
+      const DS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+      const sinAc = (x) => String(x ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      const supE = (plan.suplementos || []).filter((x) => !Array.isArray(x.dias) || x.dias.some((y) => sinAc(y) === DS[d.getDay()]))
+        .reduce((a, x) => a + (x.veces_al_dia || 1), 0);
+      const det = [];
+      if (com.length) det.push(`comidas ${h + c} de ${total}${c ? ` (${c} con cambios)` : ''}${n ? `, ${n} no hecha${n > 1 ? 's' : ''}` : ''}${total - h - c - n > 0 ? `, ${total - h - c - n} sin marcar` : ''}`);
+      if (agua) det.push(`agua ${agua.toLocaleString('es-MX')} ml${plan.objetivos?.agua_ml ? ` de ${Number(plan.objetivos.agua_ml).toLocaleString('es-MX')}` : ''}`);
+      if (supE) det.push(`suplementos ${supT} de ${supE}`);
+      out.push('', `🍽 *Dieta de ayer:* ${det.join(' · ') || 'sin marcar'}`);
+      for (const r of com.filter((x) => x.estado !== 'hecha' && String(x.nota || '').trim())) {
+        out.push(`   ${r.estado === 'no' ? '✗' : '≈'} ${r.nombre || plan.comidas.find((x) => x.orden === r.clave)?.nombre || ''}: ${r.nota.trim()}`);
+      }
+    }
+  }
+  return out;
 }
 
 // Debe llamarse directo desde el toque. Abre el menú Compartir (ahí aparece WhatsApp);

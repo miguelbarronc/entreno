@@ -19,7 +19,7 @@ async function huella(texto) {
 
 const contarFilas = (tablas) => Object.fromEntries(Object.keys(TABLAS).map((t) => [t, (tablas[t] || []).length]));
 
-async function leerTablas() {
+export async function leerTablas() {
   const tablas = {};
   for (const t of Object.keys(TABLAS)) tablas[t] = await todos(t);
   return tablas;

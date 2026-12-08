@@ -2,6 +2,8 @@
 import { todos, obtener, transaccion, leerConfig, escribirConfig, registrarError } from './db.js';
 import { lineas, barrasObjetivo, columnas, COLORES } from './graficas.js';
 import { textoResumen, compartirTexto, avisoCompartir } from './sesion.js';
+import { armarReporte } from './reporte.js';
+import { leerTablas } from './respaldo.js';
 
 let ctx = null;
 export function configurarProgreso(c) { ctx = c; }
@@ -35,7 +37,7 @@ async function datos() {
   };
 }
 
-const PESTANAS = [['historial', 'Historial'], ['ejercicio', 'Ejercicios'], ['volumen', 'Volumen'], ['records', 'Récords'], ['cuerpo', 'Cuerpo']];
+const PESTANAS = [['historial', 'Historial'], ['reporte', 'Reporte'], ['ejercicio', 'Ejercicios'], ['volumen', 'Volumen'], ['records', 'Récords'], ['cuerpo', 'Cuerpo']];
 let pestana = 'historial';
 
 export async function pantallaProgreso(tab = pestana) {
@@ -47,15 +49,60 @@ export async function pantallaProgreso(tab = pestana) {
   const d = await datos();
   const cont = $('#prog');
   try {
-    if (!d.sesiones.length && tab !== 'cuerpo') {
+    if (!d.sesiones.length && tab !== 'cuerpo' && tab !== 'reporte') {
       cont.innerHTML = '<div class="tarjeta"><h2>Aún no hay sesiones</h2><p class="tenue">Cuando termines tu primera sesión, aquí verás tu historial, gráficas y récords.</p></div>';
       return;
     }
-    await { historial, ejercicio, volumen, records, cuerpo }[tab](cont, d, esc);
+    await { historial, ejercicio, volumen, records, cuerpo, reporte }[tab](cont, d, esc);
   } catch (e) {
     cont.innerHTML = `<div class="tarjeta"><p class="tenue">Error: ${esc(e.message)}</p></div>`;
     registrarError('progreso', e.message, e.stack);
   }
+}
+
+// ---------- Reporte semanal (v0.8.8): el mismo de la PC, armado en el teléfono ----------
+// Los textos se arman ANTES del toque: iOS solo abre Compartir si se llama directo desde el gesto.
+let semanaRep = 'actual';
+async function reporte(cont, d, esc) {
+  const hoy = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const isoD = (x) => `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`;
+  const ref = new Date(hoy); if (semanaRep === 'anterior') ref.setDate(ref.getDate() - 7);
+  const r = armarReporte(await leerTablas(), { hoy: isoD(hoy), hasta: isoD(ref), origen: `app en el teléfono (${isoD(hoy)} ${p(hoy.getHours())}:${p(hoy.getMinutes())})` });
+  const archivo = new File([r.ia], `reporte_${r.fin}.md`, { type: 'text/markdown' });
+  const fCorta = (s) => new Date(`${s}T12:00:00`).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+  cont.innerHTML = `
+    <div class="tarjeta"><h2>Reporte semanal</h2>
+      <div class="segmentos" id="rep-sem">
+        <button data-sem="actual" class="${semanaRep === 'actual' ? 'sel' : ''}">Esta semana</button>
+        <button data-sem="anterior" class="${semanaRep === 'anterior' ? 'sel' : ''}">Semana anterior</button>
+      </div>
+      <p>${fCorta(r.ini)} al ${fCorta(r.fin)} · ${r.sesiones} de ${r.meta} sesiones · ${r.porDia} días con dieta o Salud</p>
+      ${r.avisos.map((x) => `<p class="tenue">⚠️ ${esc(x)}</p>`).join('')}
+      <p class="tenue">Lleva entreno, dieta (apego, agua, suplementos y el plan del coach) y Salud. No lleva tu nombre ni el ciclo.</p>
+      <button class="btn ancho" id="rep-coach">Compartir al coach (WhatsApp)</button>
+      <button class="btn ancho" id="rep-ia" style="margin-top:10px">Compartir a la IA (archivo .md)</button>
+      <button class="btn sec peq" id="rep-copiar" style="margin-top:10px">Copiar el texto para la IA</button>
+    </div>
+    <div class="tarjeta"><details><summary>Ver el texto para el coach</summary><pre class="rep-pre">${esc(r.coach)}</pre></details></div>`;
+  cont.querySelector('#rep-sem').onclick = (ev) => { const k = ev.target.closest('[data-sem]')?.dataset.sem; if (k) { semanaRep = k; pantallaProgreso('reporte'); } };
+  cont.querySelector('#rep-coach').onclick = async () => avisoCompartir(await compartirTexto(r.coach));
+  cont.querySelector('#rep-copiar').onclick = async () => {
+    try { await navigator.clipboard.writeText(r.ia); ctx.aviso('Texto para la IA copiado: pégalo en el chat.'); } catch (_) { ctx.aviso('No se pudo copiar.', 'error'); }
+  };
+  cont.querySelector('#rep-ia').onclick = async () => {
+    const tactil = navigator.maxTouchPoints > 0;
+    if (tactil && navigator.canShare && navigator.canShare({ files: [archivo] })) {
+      try { await navigator.share({ files: [archivo], title: archivo.name }); } catch (e) { if (e.name !== 'AbortError') ctx.aviso(`No se pudo compartir: ${e.message}`, 'error'); }
+      return;
+    }
+    // En la PC (o si el teléfono no comparte archivos) se descarga.
+    const url = URL.createObjectURL(archivo);
+    const a = document.createElement('a');
+    a.href = url; a.download = archivo.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
 }
 
 // ---------- Historial y cumplimiento ----------
