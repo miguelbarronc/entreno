@@ -4,6 +4,7 @@ import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escri
 import { textoEsquema } from './rutinas.js';
 import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado } from './progresion.js';
 import { disposicion } from './salud.js';
+import { areasDe } from './catalogo.js';
 
 let ctx = null;      // utilidades de app.js: vista, $, esc, aviso, confirmar, ir
 let S = null;        // estado de la pantalla: { sesion, bloques }
@@ -156,8 +157,10 @@ export async function pantallaSesion(sesion) {
     ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
     <div id="cardio-ses"></div>
     <div class="tarjeta"><h2>Agregar al final</h2>
-      <p class="tenue">Solo por hoy; la rutina no cambia. Abdomen y espalda baja entran con 4 × 15-20.</p>
-      <div class="fila">${EXTRAS_FIN.map((x, k) => `<button class="btn sec peq" data-acc="agregar-fin" data-k="${k}">+ ${esc(x.boton)}</button>`).join('')}</div>
+      <p class="tenue">Solo por hoy; la rutina no cambia. Abdomen y espalda baja entran con 4 × 15-20; otro ejercicio, con 3 × 8-12.</p>
+      <div class="fila">${EXTRAS_FIN.map((x, k) => `<button class="btn sec peq" data-acc="agregar-fin" data-k="${k}">+ ${esc(x.boton)}</button>`).join('')}
+        <button class="btn sec peq" data-acc="agregar-otro">+ Otro ejercicio</button></div>
+      <div id="agregar-otro"></div>
       <h3>Cardio</h3>
       <div class="fila">${CARDIO.map((c, k) => `<button class="btn sec peq" data-acc="agregar-cardio" data-k="${k}">+ ${c}</button>`).join('')}</div>
     </div>
@@ -167,6 +170,7 @@ export async function pantallaSesion(sesion) {
     </div>`;
   S.bloques.forEach((_, i) => pintarBloque(i));
   pintarCardio();
+  pintarAgregarOtro();
   pintarAvance();
 
   vista.onclick = alTocar;
@@ -235,7 +239,7 @@ async function cambiarUnidad(nu) {
 }
 
 function pintarAvance() {
-  const ef = S.bloques.filter((b) => !b.e.calentamiento);
+  const ef = S.bloques.filter((b) => !b.e.calentamiento && !b.e.omitido);
   const total = ef.reduce((s, b) => s + b.filas.length, 0);
   const hechas = ef.reduce((s, b) => s + b.filas.filter((f) => f.hecha).length, 0);
   const barra = ctx.$('#avance-barra');
@@ -244,10 +248,48 @@ function pintarAvance() {
   if (t) t.textContent = `${hechas} de ${total} series efectivas`;
 }
 
+// Quitado solo por hoy: el ejercicio queda en el plan marcado (los números de orden no se mueven).
+// Un agregado quitado ya no se muestra; uno de la rutina queda como tarjeta tenue para deshacer o reemplazar.
+const MOTIVOS = ['Molestia', 'Máquina ocupada', 'Tiempo', 'Otro'];
+
+function htmlCambio(i, nombre) {
+  return `<div class="cambio">
+        <label for="busca-${i}">Elige el que haces <b>en lugar de ${ctx.esc(nombre)}</b>, solo en esta sesión. La rutina no cambia.</label>
+        <input type="search" id="busca-${i}" data-busca="${i}" placeholder="Buscar o escribir uno nuevo" autocomplete="off">
+        <div class="cambio-lista" id="cambio-lista-${i}">${listaCambio(i, '')}</div>
+        <button class="btn sec peq" data-acc="no-cambiar" data-i="${i}">Cancelar</button>
+      </div>`;
+}
+
+function htmlOmitido(i) {
+  const { esc } = ctx;
+  const b = S.bloques[i];
+  const e = b.e;
+  if (e.agregado) return '';
+  const m = e.omitido.motivo || '';
+  return `
+    <div class="tarjeta ej omitido">
+      <div class="ej-nombre">⏭ ${esc(e.nombre)}</div>
+      <div class="ej-detalle">Quitado solo por hoy${m ? ` · ${esc(m)}` : ''}. La rutina no cambia.</div>
+      <div class="fila motivos" style="margin-top:6px"><span class="tenue">Motivo (opcional):</span>
+        ${MOTIVOS.map((x) => `<button class="btn sec peq ${m === x ? 'sel' : ''}" data-acc="motivo" data-i="${i}" data-m="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <div class="fila" style="margin-top:6px">
+        ${b.cambiando ? '' : `<button class="btn sec peq" data-acc="cambiar" data-i="${i}">Poner otro en su lugar</button>`}
+        <button class="btn sec peq" data-acc="deshacer-quitar" data-i="${i}">Deshacer</button>
+      </div>
+      ${b.cambiando ? htmlCambio(i, e.nombre) : ''}
+    </div>`;
+}
+
 function pintarBloque(i) {
   const { esc } = ctx;
   const b = S.bloques[i];
   const e = b.e;
+  if (e.omitido) {
+    const nodo = document.getElementById(`ej-${i}`);
+    if (nodo) nodo.innerHTML = htmlOmitido(i);
+    return;
+  }
   const sig = S.sesion.plan[i + 1];
   const ult = b.ultima
     ? `Última vez (${esc(b.ultima.fecha)}, ${S.sesion.unidad}): ${b.ultima.series.map((s) => `${kg(pesoEn(s, S.sesion.unidad))}×${s.reps}`).join(', ')}`
@@ -274,15 +316,10 @@ function pintarBloque(i) {
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
         ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="cambiar" data-i="${i}">Cambiar por hoy</button>` : ''}
         ${hechas === 0 && e.sustituye && !b.cambiando ? `<button class="btn sec peq" data-acc="original" data-i="${i}">Volver al original</button>` : ''}
-        ${hechas === 0 && e.agregado && i === S.sesion.plan.length - 1 ? `<button class="btn sec peq" data-acc="quitar-fin" data-i="${i}">Quitar</button>` : ''}
+        ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="quitar" data-i="${i}">${e.agregado ? 'Quitar' : 'Quitar hoy'}</button>` : ''}
         ${e.biserie && sig?.biserie === e.biserie ? `<span class="tenue">Sin descanso: sigue con ${esc(sig.nombre)}</span>` : ''}
       </div>
-      ${b.cambiando ? `<div class="cambio">
-        <label for="busca-${i}">Cambiar <b>${esc(e.nombre)}</b> solo en esta sesión. La rutina no cambia.</label>
-        <input type="search" id="busca-${i}" data-busca="${i}" placeholder="Buscar o escribir uno nuevo" autocomplete="off">
-        <div class="cambio-lista" id="cambio-lista-${i}">${listaCambio(i, '')}</div>
-        <button class="btn sec peq" data-acc="no-cambiar" data-i="${i}">Cancelar</button>
-      </div>` : ''}
+      ${b.cambiando ? htmlCambio(i, e.nombre) : ''}
     </div>`;
   const nodo = document.getElementById(`ej-${i}`);
   if (nodo) nodo.innerHTML = html;
@@ -301,7 +338,6 @@ const CARDIO = ['Escaladora', 'Caminadora', 'Elíptica'];
 async function agregarAlFinal(k) {
   const x = EXTRAS_FIN[k];
   if (!x) return;
-  const s = S.sesion;
   const norm = normalizar(x.nombre);
   let ej = await porIndice('ejercicios', 'nombre_norm', norm);
   if (!ej) {
@@ -309,10 +345,17 @@ async function agregarAlFinal(k) {
       activo: true, origen: 'sesion', creado_at: new Date().toISOString() };
     ej.id = await guardar('ejercicios', ej);
   }
-  if (s.plan.some((p) => p.ejercicio_id === ej.id && !p.calentamiento)) return ctx.aviso(`${ej.nombre} ya está en esta sesión.`, 'error');
+  return agregarEjercicio(ej, { series: 4, reps_min: 15, reps_max: 20, descanso_seg: 60 });
+}
+
+// Cualquier ejercicio del catálogo, al final de la sesión, con 3 × 8-12 (los básicos descansan 2 min).
+async function agregarEjercicio(ej, esquema) {
+  const s = S.sesion;
+  if (s.plan.some((p) => p.ejercicio_id === ej.id && !p.calentamiento && !p.omitido)) return ctx.aviso(`${ej.nombre} ya está en esta sesión.`, 'error');
+  const esq = esquema || { series: 3, reps_min: 8, reps_max: 12, descanso_seg: ej.tipo === 'basico' ? 120 : 90 };
   // Copia nueva del plan: el de la rutina guardada no se toca.
-  s.plan = [...s.plan, { orden: s.plan.length + 1, nombre: ej.nombre, grupo: ej.grupo || x.grupo, series: 4, reps_min: 15, reps_max: 20,
-    ejercicio_id: ej.id, descanso_seg: 60, agregado: true }];
+  s.plan = [...s.plan, { orden: s.plan.length + 1, nombre: ej.nombre, grupo: ej.grupo || 'otro', ...esq, ejercicio_id: ej.id, agregado: true }];
+  S.agregando = false;
   await persistir(s);
   await pantallaSesion(s);
   document.getElementById(`ej-${s.plan.length - 1}`)?.scrollIntoView({ block: 'center' });
@@ -366,41 +409,114 @@ async function accionCardio(acc, k) {
   pintarCardio();
 }
 
-// Solo se puede quitar el último agregado y si no tiene series: así no se mueven los números de los demás.
-async function quitarAgregado(i) {
+// Quitar solo por hoy (sin series registradas). El último agregado se elimina del plan; los demás quedan marcados
+// como «omitido» para que no se muevan los números de orden de las series ya guardadas.
+async function quitar(i) {
   const s = S.sesion;
-  if (i !== s.plan.length - 1 || !s.plan[i]?.agregado || S.bloques[i].filas.some((f) => f.hecha)) return;
-  s.plan = s.plan.slice(0, -1);
+  const e = s.plan[i];
+  if (!e || S.bloques[i].filas.some((f) => f.hecha)) return ctx.aviso('Ya registraste series de este ejercicio.', 'error');
   limpiarBloque(i);
   if (s.extras) delete s.extras[i];
+  if (e.agregado && i === s.plan.length - 1) s.plan = s.plan.slice(0, -1);
+  else s.plan[i] = { ...e, omitido: { motivo: '' } };
+  if (S.bloques[i]) S.bloques[i].cambiando = false;
+  await persistir(s);
+  await pantallaSesion(s);
+  if (!e.agregado) ctx.aviso(`Quitado solo por hoy: ${e.nombre}. Puedes poner otro en su lugar.`);
+}
+
+async function deshacerQuitar(i) {
+  const s = S.sesion;
+  const { omitido, ...resto } = s.plan[i];
+  s.plan[i] = resto;
   await persistir(s);
   await pantallaSesion(s);
 }
 
-// ---------- cambiar un ejercicio solo por hoy ----------
-// Opciones para sustituir: primero los del mismo grupo muscular; al escribir, busca en todo el catálogo.
-function listaCambio(i, texto) {
-  const { esc } = ctx;
-  const e = S.bloques[i].e;
-  const actual = S.catalogo.find((x) => x.id === e.ejercicio_id);
-  const grupo = actual?.grupo || e.grupo || '';
+async function ponerMotivo(i, m) {
+  const e = S.sesion.plan[i];
+  if (!e?.omitido) return;
+  e.omitido = { motivo: e.omitido.motivo === m ? '' : m };
+  await persistir(S.sesion);
+  pintarBloque(i);
+}
+
+// ---------- cambiar o agregar un ejercicio solo por hoy ----------
+// Sin texto: primero los del mismo grupo, luego los de su misma área (pierna, pecho…) y después los de las demás
+// áreas que se trabajan ese día. Al escribir, busca en todo el catálogo.
+function areasDelDia() {
+  const set = new Set();
+  for (const p of S.sesion.plan) {
+    if (p.calentamiento || p.agregado) continue;
+    const g = (p.sustituye?.grupo) || S.catalogo.find((x) => x.id === p.ejercicio_id)?.grupo || p.grupo;
+    for (const a of areasDe(g)) set.add(a);
+  }
+  return set;
+}
+
+function opciones(texto, grupo, excluir) {
   const q = normalizar(texto);
-  const enSesion = new Set(S.sesion.plan.map((p) => p.ejercicio_id));
-  let lista = S.catalogo.filter((x) => x.id !== e.ejercicio_id && (q ? x.nombre_norm.includes(q) : x.grupo === grupo));
-  lista = lista.sort((a, b) => (b.grupo === grupo) - (a.grupo === grupo) || a.nombre.localeCompare(b.nombre)).slice(0, 12);
-  const botones = lista.map((x) => `<button data-acc="elegir" data-i="${i}" data-ej="${x.id}">${esc(x.nombre)}<small>${esc(x.grupo)}${enSesion.has(x.id) ? ' · ya está en esta sesión' : ''}</small></button>`).join('');
+  const propias = areasDe(grupo);
+  const dia = areasDelDia();
+  const peso = (x) => {
+    if (grupo && x.grupo === grupo) return 0;
+    const a = areasDe(x.grupo);
+    if (a.some((z) => propias.includes(z))) return 1;
+    if (a.some((z) => dia.has(z))) return 2;
+    return 3;
+  };
+  let lista = S.catalogo.filter((x) => x.id !== excluir && (q ? x.nombre_norm.includes(q) : peso(x) < 3 || !dia.size));
+  lista = lista.sort((a, b) => peso(a) - peso(b) || String(a.grupo).localeCompare(String(b.grupo)) || a.nombre.localeCompare(b.nombre));
+  return lista.slice(0, q ? 20 : 60);
+}
+
+function htmlOpciones(lista, acc, i, texto, grupoNuevo) {
+  const { esc } = ctx;
+  const enSesion = new Set(S.sesion.plan.filter((p) => !p.omitido).map((p) => p.ejercicio_id));
+  const botones = lista.map((x) => `<button data-acc="${acc}" data-i="${i}" data-ej="${x.id}">${esc(x.nombre)}<small>${esc(x.grupo)} · ${esc(x.equipo || '')}${enSesion.has(x.id) ? ' · ya está en esta sesión' : ''}</small></button>`).join('');
   const limpio = texto.trim();
+  const q = normalizar(texto);
   const existe = q && S.catalogo.some((x) => x.nombre_norm === q);
   const nuevo = limpio.length >= 3 && !existe
-    ? `<button data-acc="crear" data-i="${i}">➕ Agregar «${esc(limpio)}» como ejercicio nuevo<small>${esc(grupo || 'otro')} · queda en el catálogo</small></button>` : '';
+    ? `<button data-acc="${acc === 'elegir' ? 'crear' : 'agregar-crear'}" data-i="${i}">➕ Agregar «${esc(limpio)}» como ejercicio nuevo<small>${esc(grupoNuevo || 'otro')} · queda en el catálogo</small></button>` : '';
   return botones + nuevo || '<span class="tenue">Sin resultados. Escribe el nombre para agregarlo.</span>';
+}
+
+function listaCambio(i, texto) {
+  const e = S.bloques[i].e;
+  const grupo = S.catalogo.find((x) => x.id === e.ejercicio_id)?.grupo || e.grupo || '';
+  return htmlOpciones(opciones(texto, grupo, e.ejercicio_id), 'elegir', i, texto, grupo);
+}
+
+function pintarAgregarOtro() {
+  const nodo = document.getElementById('agregar-otro');
+  if (!nodo) return;
+  nodo.innerHTML = S.agregando ? `<div class="cambio">
+      <label for="busca-add">Elige el ejercicio que agregas al final, solo por hoy. Primero salen los del área de este día.</label>
+      <input type="search" id="busca-add" data-busca="add" placeholder="Buscar o escribir uno nuevo" autocomplete="off">
+      <div class="cambio-lista" id="cambio-lista-add">${htmlOpciones(opciones('', '', null), 'agregar-elegir', '', '', 'otro')}</div>
+      <button class="btn sec peq" data-acc="agregar-otro">Cancelar</button>
+    </div>` : '';
+}
+
+async function crearEjercicio(nombre, base) {
+  const norm = normalizar(nombre);
+  let ej = await porIndice('ejercicios', 'nombre_norm', norm);
+  if (!ej) {
+    ej = { nombre, nombre_norm: norm, grupo: base?.grupo || 'otro', equipo: 'otro', tipo: 'accesorio',
+      incremento_kg: base?.incremento_kg || 2.5, activo: true, origen: 'sesion', creado_at: new Date().toISOString() };
+    ej.id = await guardar('ejercicios', ej);
+    S.catalogo.push(ej);
+  }
+  return ej;
 }
 
 async function sustituir(i, ej) {
   const s = S.sesion;
   const e = s.plan[i];
   // Se conserva el esquema (series, reps, descanso); cambian el ejercicio y sus notas, que eran del original.
-  const { notas, alternativa, sustituye, ...resto } = e;
+  // Si estaba quitado, deja de estarlo: el nuevo ocupa su lugar.
+  const { notas, alternativa, sustituye, omitido, ...resto } = e;
   s.plan[i] = { ...resto, nombre: ej.nombre, ejercicio_id: ej.id, grupo: ej.grupo || e.grupo,
     sustituye: sustituye || { ejercicio_id: e.ejercicio_id, nombre: e.nombre, grupo: e.grupo, notas, alternativa } };
   limpiarBloque(i);
@@ -430,15 +546,9 @@ function limpiarBloque(i) {
 }
 
 async function crearYSustituir(i, nombre) {
-  const norm = normalizar(nombre);
-  let ej = await porIndice('ejercicios', 'nombre_norm', norm);
-  if (!ej) {
-    const actual = S.catalogo.find((x) => x.id === S.bloques[i].e.ejercicio_id);
-    ej = { nombre, nombre_norm: norm, grupo: actual?.grupo || 'otro', equipo: 'otro', tipo: 'accesorio',
-      incremento_kg: actual?.incremento_kg || 2.5, activo: true, origen: 'sesion', creado_at: new Date().toISOString() };
-    ej.id = await guardar('ejercicios', ej);
-  }
-  await sustituir(i, ej);
+  if (nombre.length < 3) return;
+  const actual = S.catalogo.find((x) => x.id === S.bloques[i].e.ejercicio_id);
+  await sustituir(i, await crearEjercicio(nombre, actual));
 }
 
 function textoSug(sg, u) {
@@ -480,6 +590,11 @@ function alEscribir(ev) {
   const busca = ev.target.closest('[data-busca]');
   if (busca) {
     // Solo se repinta la lista, para no perder el teclado ni el cursor.
+    if (busca.dataset.busca === 'add') {
+      const lista = document.getElementById('cambio-lista-add');
+      if (lista) lista.innerHTML = htmlOpciones(opciones(busca.value, '', null), 'agregar-elegir', '', busca.value, 'otro');
+      return;
+    }
     const i = Number(busca.dataset.busca);
     const lista = document.getElementById(`cambio-lista-${i}`);
     if (lista) lista.innerHTML = listaCambio(i, busca.value);
@@ -531,7 +646,23 @@ async function alTocar(ev) {
     }
     if (acc === 'agregar-fin') return agregarAlFinal(Number(el.dataset.k));
     if (acc === 'agregar-cardio' || acc?.startsWith('cardio-')) return accionCardio(acc, Number(el.dataset.k));
-    if (acc === 'quitar-fin') return quitarAgregado(i);
+    if (acc === 'quitar') return quitar(i);
+    if (acc === 'deshacer-quitar') return deshacerQuitar(i);
+    if (acc === 'motivo') return ponerMotivo(i, el.dataset.m);
+    if (acc === 'agregar-otro') {
+      S.agregando = !S.agregando;
+      pintarAgregarOtro();
+      if (S.agregando) document.getElementById('agregar-otro')?.scrollIntoView({ block: 'start' });
+      return;
+    }
+    if (acc === 'agregar-elegir') {
+      const ej = S.catalogo.find((x) => x.id === Number(el.dataset.ej));
+      return ej ? agregarEjercicio(ej) : undefined;
+    }
+    if (acc === 'agregar-crear') {
+      const nombre = document.getElementById('busca-add')?.value.trim() || '';
+      return nombre.length >= 3 ? agregarEjercicio(await crearEjercicio(nombre, null)) : undefined;
+    }
     if (acc === 'cambiar' || acc === 'no-cambiar') { b.cambiando = acc === 'cambiar'; return pintarBloque(i); }
     if (acc === 'original') return volverAlOriginal(i);
     if (acc === 'elegir' || acc === 'crear') {
@@ -1032,6 +1163,8 @@ export async function textoResumen(sesionId) {
     lineas.push(`${e.calentamiento ? '_Calentamiento_ ' : ''}*${e.nombre}*`);
     lineas.push(`   ${detalle}`);
   }
+  const quitados = (s.plan || []).filter((e) => e.omitido && !e.agregado);
+  if (quitados.length) lineas.push('', `⏭ No hice hoy: ${quitados.map((e) => `${e.nombre}${e.omitido.motivo ? ` (${e.omitido.motivo.toLowerCase()})` : ''}`).join(', ')}`);
   if (s.cardio?.length) lineas.push('', `🏃 Cardio: ${s.cardio.map((c) => `${c.tipo} ${c.min} min`).join(', ')}`);
   if (s.notas) lineas.push('', `📝 ${s.notas}`);
   for (const m of molestias) lineas.push(`⚠️ Molestia: ${m.zona_cuerpo} ${m.intensidad}/10${m.descripcion ? ` (${m.descripcion})` : ''}`);
