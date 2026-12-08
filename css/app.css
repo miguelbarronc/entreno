@@ -155,6 +155,20 @@ details > summary { cursor: pointer; padding: 6px 0; color: var(--acento); font-
 .avance i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .3s; }
 .ej.completo { border-color: rgba(62, 207, 142, .45); }
 .ej.omitido { border-style: dashed; }
+/* v0.9.0 */
+.ej-boton { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: pointer; display: block; width: 100%; }
+.hist { margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: #11141a; border: 1px solid var(--borde); font-size: 14px; }
+.hist-f + .hist-f { margin-top: 4px; }
+.discos { font-size: 13px; margin-top: 4px; }
+.aprox { color: var(--alerta); }
+.ed-campos { gap: 8px; margin-top: 6px; flex-wrap: nowrap; }
+.ed-campos label { flex: 1; margin: 0; font-size: 12px; color: var(--tenue); }
+.ed-campos input, .ed-campos select { margin-top: 2px; }
+.ed-mover { gap: 4px; flex-wrap: nowrap; }
+.ed-lista li { padding-bottom: 10px; }
+input.mal { border-color: #e5484d; }
+.med-campos { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; }
+.med-campos label { margin: 0; font-size: 12px; color: var(--tenue); }
 .rep-pre { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.4; margin: 8px 0 0; }
 .ej.omitido > .ej-nombre, .ej.omitido > .ej-detalle { opacity: .65; }
 .motivos { align-items: center; }
