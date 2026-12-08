@@ -1,10 +1,10 @@
 // Guarda la app en el iPhone para que abra sin internet en el gimnasio.
 // Al publicar cambios, sube VERSION para que el iPhone descargue la nueva.
-const VERSION = '0.8.7';
+const VERSION = '0.8.8';
 const CACHE = `entreno-${VERSION}`;
 const ARCHIVOS = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/db.js', './js/catalogo.js', './js/rutinas.js', './js/respaldo.js', './js/sesion.js', './js/progresion.js', './js/salud.js', './js/graficas.js', './js/progreso.js', './js/alimentacion.js',
+  './js/app.js', './js/db.js', './js/catalogo.js', './js/rutinas.js', './js/respaldo.js', './js/sesion.js', './js/progresion.js', './js/salud.js', './js/graficas.js', './js/progreso.js', './js/alimentacion.js', './js/reporte.js',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];
 
