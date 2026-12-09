@@ -56,6 +56,9 @@ main {
 .barra-inf button .ico { font-size: 20px; }
 .barra-inf button.activo { color: var(--acento); }
 body.sin-nav .barra-inf { display: none; }
+/* v0.9.1: con el teclado abierto, nada fijo tapa el cuadro donde escribes (el descanso sigue contando). */
+body.teclado .barra-inf, body.teclado .descanso { display: none !important; }
+body.teclado .barra-sup { position: static; }
 
 .tarjeta {
   background: var(--tarjeta);
