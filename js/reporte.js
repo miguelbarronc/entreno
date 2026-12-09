@@ -149,7 +149,7 @@ export function armarReporte(tablas, opciones = {}) {
   const detalle = [];
   const volumen = new Map();
   const cuenta = { sube: 0, baja: 0, igual: 0, nuevo: 0 };
-  const noHechos = [], cambiados = [], fallo = [], sobrados = [], quitados = [];
+  const noHechos = [], cambiados = [], fallo = [], sobrados = [], quitados = [], seriesQuitadas = [];
   for (const s of semana) {
     const ejercicios = [];
     (s.plan || []).forEach((e, i) => {
@@ -162,8 +162,11 @@ export function armarReporte(tablas, opciones = {}) {
       }
       const hechas = efectivas(s.id, { orden: i });
       const c = cat.get(e.ejercicio_id) || {};
-      const fila = { sesion: s, orden: i + 1, e, cat: c, hechas, nombre: e.nombre, prev: previas(e.ejercicio_id, s),
+      // v0.9.1: series quitadas ese día con «− serie» (extras negativo).
+      const quit = Math.max(0, -(Number((s.extras || {})[i]) || 0));
+      const fila = { sesion: s, orden: i + 1, e, cat: c, hechas, nombre: e.nombre, prev: previas(e.ejercicio_id, s), quit,
         primera_at: hechas.length ? hechas.map((x) => x.completada_at || '').sort(cmp)[0] : '' };
+      if (quit && hechas.length) seriesQuitadas.push(`${fechaCorta(s.fecha)}: ${e.nombre} ${hechas.length} de ${e.series} (${quit} quitada${quit > 1 ? 's' : ''})`);
       if (e.sustituye) cambiados.push(`${fechaCorta(s.fecha)}: ${e.nombre} en lugar de ${e.sustituye.nombre}`);
       if (!hechas.length) noHechos.push(`${fechaCorta(s.fecha)}: ${e.nombre} (${esquema(e)})`);
       else {
@@ -173,7 +176,7 @@ export function armarReporte(tablas, opciones = {}) {
         for (const g of grupos) volumen.set(g, (volumen.get(g) || 0) + hechas.length / grupos.length);
         const n0 = hechas.filter((x) => x.rir === 0).length;
         if (n0) fallo.push(`${e.nombre} (${n0} de ${hechas.length})`);
-        if (hechas.length >= e.series && hechas.every((x) => (x.rir || 0) >= 3)) sobrados.push(e.nombre);
+        if (hechas.length >= e.series - quit && hechas.every((x) => (x.rir || 0) >= 3)) sobrados.push(e.nombre);
       }
       ejercicios.push(fila);
     });
@@ -292,7 +295,7 @@ export function armarReporte(tablas, opciones = {}) {
     for (const f of d.ejercicios) {
       if (!f.hechas.length) { w.push(`✗ ${f.nombre}: no se hizo`); continue; }
       const rirs = f.hechas.map((x) => (x.rir === null || x.rir === undefined ? '—' : String(x.rir))).join(',');
-      w.push(`${FLECHA[f.estado]} ${f.nombre}: ${resumenSeries(f.hechas, u)} ${u} (RIR ${rirs})`);
+      w.push(`${FLECHA[f.estado]} ${f.nombre}: ${resumenSeries(f.hechas, u)} ${u} (RIR ${rirs})${f.quit ? ` · ${f.quit} serie${f.quit > 1 ? 's' : ''} quitada${f.quit > 1 ? 's' : ''}` : ''}`);
     }
     if (d.orden_cambiado) w.push(`Orden real: ${d.ejercicios.filter((f) => f.hechas.length).sort((x, y) => x.orden_real - y.orden_real).map((f) => f.nombre).join(' → ')}`);
     if (d.notas.cardio_txt) w.push(`Cardio: ${d.notas.cardio_txt}`);
@@ -420,6 +423,7 @@ export function armarReporte(tablas, opciones = {}) {
   m.push(`- no_hechos: ${noHechos.join('; ') || 'ninguno'}`);
   m.push(`- cambiados_por_ese_dia: ${cambiados.join('; ') || 'ninguno'}`);
   m.push(`- quitados_por_ese_dia (decisión del día, no cuentan como estancamiento): ${quitados.join('; ') || 'ninguno'}`);
+  m.push(`- series_quitadas_por_ese_dia (decisión del día, no es fallo): ${seriesQuitadas.join('; ') || 'ninguna'}`);
   m.push(`- records: ${records.map(([, r]) => r).join('; ') || 'ninguno'}`);
   m.push('', '## Sugerencias de la semana y qué pasó con ellas', '| fecha_iso | origen | ejercicio | tipo | propuesta | estado |', '|---|---|---|---|---|---|');
   const corto = (v) => (Array.isArray(v) ? (new Set(v).size === 1 ? num(v[0]) : v.map(num).join(',')) : num(v));

@@ -1,6 +1,6 @@
 // Fase 2: registro de la sesión en el gimnasio, temporizador de descanso y cierre con resumen.
 // Cada serie se guarda al tocar ✓, así que si iOS cierra la app no se pierde nada.
-import { obtener, guardar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError, normalizar, porIndice } from './db.js';
+import { obtener, guardar, borrar, todos, todosPorIndice, transaccion, leerConfig, escribirConfig, registrarError, normalizar, porIndice } from './db.js';
 import { textoEsquema } from './rutinas.js';
 import { sugerir, sugerenciasIAPendientes, desdeIA, registrarResultado, estadoBloque } from './progresion.js';
 import { itemsEntreno, alternarItemEntreno } from './alimentacion.js';
@@ -390,6 +390,7 @@ function pintarBloque(i) {
       ${b.filas.map((f, j) => filaHtml(i, j, f)).join('')}
       <div class="fila" style="margin-top:6px">
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
+        ${b.filas.length > 1 && !b.filas.at(-1).hecha ? `<button class="btn sec peq" data-acc="menos" data-i="${i}">− serie</button>` : ''}
         ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="cambiar" data-i="${i}">Cambiar por hoy</button>` : ''}
         ${hechas === 0 && e.sustituye && !b.cambiando ? `<button class="btn sec peq" data-acc="original" data-i="${i}">Volver al original</button>` : ''}
         ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="quitar" data-i="${i}">${e.agregado ? 'Quitar' : 'Quitar hoy'}</button>` : ''}
@@ -650,7 +651,42 @@ function filaHtml(i, j, f) {
     </div>
     ${b.equipo === 'barra' ? `<div class="discos tenue" id="discos-${i}-${j}">${textoDiscos(f.peso, S.sesion.unidad)}</div>` : ''}
     <div class="fila entre" style="margin-top:6px">${rir}<button class="btn listo" data-acc="hecha" data-i="${i}" data-j="${j}">✓</button></div>
+    ${f.hecha && j === ultimaHecha(b) ? `<button class="btn sec peq" data-acc="borrar-serie" data-i="${i}" data-j="${j}" style="margin-top:6px">Borrar serie</button>` : ''}
   </div>`;
+}
+
+// v0.9.1: solo se puede borrar la última serie registrada (así no quedan huecos en la numeración).
+const ultimaHecha = (b) => b.filas.reduce((m, f, k) => (f.hecha ? k : m), -1);
+
+async function borrarSerie(i, j) {
+  const b = S.bloques[i];
+  const f = b.filas[j];
+  if (!f?.hecha || j !== ultimaHecha(b)) return;
+  if (!(await ctx.confirmar(`¿Borrar la serie ${j + 1} de ${b.e.nombre} (${kg(Number(f.peso))} ${S.sesion.unidad} × ${f.reps})? No se puede deshacer.`, 'Borrar'))) return;
+  await borrar('series', f.id);
+  Object.assign(f, { id: null, serie: null, hecha: false, auto: false });
+  b.editando.delete(j);
+  S.sesion.borrador[`${i}-${j}`] = { peso: f.peso, reps: f.reps, rir: f.rir, unidad: S.sesion.unidad };
+  await persistir(S.sesion);
+  pintarBloque(i);
+  pintarAvance();
+  ctx.aviso('Serie borrada. Si no la vas a repetir, toca «− serie».');
+}
+
+// v0.9.1: quita la última serie si no está registrada (mínimo 1). Se guarda como extras negativo: el reporte la cuenta como «quitada».
+async function quitarSerie(i) {
+  const b = S.bloques[i];
+  const ult = b.filas.at(-1);
+  if (b.filas.length <= 1) return ctx.aviso('El ejercicio necesita al menos una serie. Si no lo hiciste, usa «Quitar hoy».', 'error');
+  if (ult.hecha) return ctx.aviso('La última serie ya está registrada. Para quitarla, tócala en Editar → Borrar serie.', 'error');
+  const j = b.filas.length - 1;
+  b.filas.pop();
+  b.editando.delete(j);
+  delete S.sesion.borrador[`${i}-${j}`];
+  S.sesion.extras[i] = (S.sesion.extras[i] || 0) - 1;
+  await persistir(S.sesion);
+  pintarBloque(i);
+  pintarAvance();
 }
 
 // ---------- interacción ----------
@@ -776,6 +812,8 @@ async function alTocar(ev) {
       await persistir(S.sesion);
       return pintarBloque(i);
     }
+    if (acc === 'menos') return quitarSerie(i);
+    if (acc === 'borrar-serie') return borrarSerie(i, j);
     if (acc === 'hecha') return completar(i, j);
   } catch (e) {
     ctx.aviso(`Error: ${e.message}`, 'error');
@@ -1245,8 +1283,9 @@ export async function textoResumen(sesionId) {
     const detalle = mismo
       ? `${pesos[0]} ${u} × ${del.map((x) => x.reps).join(', ')}`
       : `${del.map((x, k) => `${pesos[k]}×${x.reps}`).join(', ')} ${u}`;
+    const quit = Math.max(0, -(s.extras?.[i] || 0));
     lineas.push(`${e.calentamiento ? '_Calentamiento_ ' : ''}*${e.nombre}*`);
-    lineas.push(`   ${detalle}`);
+    lineas.push(`   ${detalle}${quit ? ` · ${quit} serie${quit > 1 ? 's' : ''} quitada${quit > 1 ? 's' : ''}` : ''}`);
   }
   lineas.push(...(await lineasSaludYDieta(s, u)));
   const quitados = (s.plan || []).filter((e) => e.omitido && !e.agregado);

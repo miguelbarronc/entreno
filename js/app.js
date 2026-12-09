@@ -11,7 +11,7 @@ import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.9.1';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -680,6 +680,38 @@ async function ajustes() {
     try { await navigator.clipboard.writeText(textoErrores); aviso('Copiado.'); } catch (_) { aviso('No se pudo copiar.', 'error'); }
   });
 }
+
+// ---------- teclado del iPhone (v0.9.1) ----------
+// Al escribir en un cuadro se ocultan la barra inferior y el descanso (que el iPhone deja encima del teclado)
+// y, ya abierto el teclado, se acomoda la pantalla para que la serie o el campo queden completos a la vista.
+const escribe = (el) => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'file', 'button'].includes(el.type)));
+let tTeclado = null;
+function acomodar(el) {
+  if (document.activeElement !== el) return;
+  const caja = el.closest('.serie, .plan-ali, .plan-campos, .ed-lista li, .med-campos, .ali-fila') || el;
+  const r = caja.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const arriba = vv ? vv.offsetTop : 0;
+  const alto = vv ? vv.height : window.innerHeight;
+  // Si no cabe completa entre el borde de arriba y el teclado, se sube o baja lo justo (12 px de margen).
+  if (r.top < arriba + 12 || r.bottom > arriba + alto - 12) window.scrollBy(0, r.top - arriba - 12);
+}
+document.addEventListener('focusin', (ev) => {
+  if (!escribe(ev.target)) return;
+  clearTimeout(tTeclado);
+  document.body.classList.add('teclado');
+  const el = ev.target;
+  // El teclado tarda en abrir: se acomoda al terminar (resize del visualViewport) y, por si no llega, a los 400 ms.
+  const vv = window.visualViewport;
+  const una = () => { vv?.removeEventListener('resize', una); acomodar(el); };
+  vv?.addEventListener('resize', una);
+  setTimeout(una, 400);
+});
+document.addEventListener('focusout', () => {
+  clearTimeout(tTeclado);
+  // Espera un poco: si pasas de peso a reps no se quita y vuelve a poner (sin parpadeo).
+  tTeclado = setTimeout(() => { if (!escribe(document.activeElement)) document.body.classList.remove('teclado'); }, 150);
+});
 
 // ---------- arranque ----------
 window.addEventListener('error', (e) => registrarError(rutaActual, e.message, `${e.filename}:${e.lineno}`));
