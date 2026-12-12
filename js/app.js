@@ -11,7 +11,7 @@ import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.9.1';
+export const VERSION = '0.9.2';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -98,6 +98,9 @@ async function ir(ruta) {
   vista.onclick = null;
   vista.oninput = null;
   vista.onchange = null;
+  // Al cambiar de menú nunca se queda oculta la barra de abajo.
+  document.activeElement?.blur?.();
+  document.body.classList.remove('teclado');
   try {
     await PANTALLAS[ruta]();
   } catch (e) {
@@ -710,7 +713,22 @@ document.addEventListener('focusin', (ev) => {
 document.addEventListener('focusout', () => {
   clearTimeout(tTeclado);
   // Espera un poco: si pasas de peso a reps no se quita y vuelve a poner (sin parpadeo).
-  tTeclado = setTimeout(() => { if (!escribe(document.activeElement)) document.body.classList.remove('teclado'); }, 150);
+  tTeclado = setTimeout(revisarTeclado, 150);
+});
+// v0.9.2: el iPhone NO avisa (focusout) cuando el cuadro enfocado desaparece porque la pantalla se volvió a dibujar
+// (p. ej. al tocar ✓ o al cambiar de menú). Por eso se revisa también cada medio segundo, al tocar y al cerrar el
+// teclado: si ya no hay un cuadro activo y visible, se quita el modo teclado y vuelven la barra y el descanso.
+function revisarTeclado() {
+  if (!document.body.classList.contains('teclado')) return;
+  const el = document.activeElement;
+  if (!escribe(el) || !el.isConnected || !el.offsetParent) document.body.classList.remove('teclado');
+}
+setInterval(revisarTeclado, 500);
+document.addEventListener('touchend', () => setTimeout(revisarTeclado, 300), { passive: true });
+document.addEventListener('click', () => setTimeout(revisarTeclado, 300));
+window.visualViewport?.addEventListener('resize', () => {
+  // Teclado cerrado: el área visible vuelve casi al alto completo de la ventana.
+  if (window.visualViewport.height > window.innerHeight * 0.85) setTimeout(revisarTeclado, 100);
 });
 
 // ---------- arranque ----------
