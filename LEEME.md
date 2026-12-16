@@ -16,6 +16,10 @@ Versión 0.7.0.
 - 0.9.3: **Respaldo automático a Drive** al cerrar cada sesión, por medio de un Apps Script de la cuenta personal
   (guía: `ENTRENAMIENTO\HERRAMIENTAS\LEEME respaldo automatico.md`). Se configura en Ajustes (dirección y clave en
   localStorage, fuera de los respaldos). Si no hay internet, reintenta al abrir la app. El respaldo manual sigue igual.
+- 0.9.4: **Catálogo → tocar el nombre** para cambiar nombre, grupo, equipo y tipo. **Borrar** solo si no tiene series, no está
+  en una rutina ni en la sesión abierta y no es del catálogo inicial; si no, **Ocultar** (`activo: false`, se conserva el
+  historial; «Ejercicios ocultos» al final para mostrarlo otra vez). En la sesión, crear un ejercicio nuevo pide
+  confirmación. Quitar un ejercicio que se había cambiado deja marcado el original.
 
 ## Respaldo y restauración (`js/respaldo.js`)
 - **Exportar:** Ajustes → Exportar respaldo → Compartir → Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS. En la PC aparece en `H:\Mi unidad\ENTRENAMIENTO\RESPALDOS`.
