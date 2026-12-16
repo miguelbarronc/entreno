@@ -11,7 +11,7 @@ import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.9.4';
+export const VERSION = '0.9.5';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;

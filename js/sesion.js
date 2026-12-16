@@ -227,7 +227,7 @@ export async function pantallaSesion(sesion) {
       ${ctx.htmlPegarSalud || ''}
     </div>
     <div id="dieta-entreno"></div>
-    ${S.bloques.map((_, i) => `<div id="ej-${i}"></div>`).join('')}
+    ${ordenVista().map((i) => `<div id="ej-${i}"></div>`).join('')}
     <div id="cardio-ses"></div>
     <div class="tarjeta"><h2>Agregar al final</h2>
       <p class="tenue">Solo por hoy; la rutina no cambia. Abdomen y espalda baja entran con 4 × 15-20; otro ejercicio, con 3 × 8-12.</p>
@@ -249,6 +249,8 @@ export async function pantallaSesion(sesion) {
 
   vista.onclick = alTocar;
   vista.oninput = alEscribir;
+  // Algunos iPhone solo avisan «change» al elegir en una lista desplegable.
+  vista.onchange = (ev) => { if (ev.target.closest('[data-mover]')) alEscribir(ev); };
   ctx.$('#terminar').onclick = pantallaTerminar;
   ctx.$('#descartar').onclick = descartar;
   ctx.conectarSalud?.(alLeerSalud);
@@ -355,6 +357,65 @@ function htmlOmitido(i) {
     </div>`;
 }
 
+// ---------- orden en pantalla (v0.9.5) ----------
+// Solo cambia el orden en que se VEN los ejercicios en esta sesión (sesion.orden_vista). El plan y los números de
+// orden de las series no se mueven, así que el registro, el reporte y la rutina quedan igual.
+function ordenVista() {
+  const n = S.sesion.plan.length;
+  const guardado = (S.sesion.orden_vista || []).filter((i) => Number.isInteger(i) && i >= 0 && i < n);
+  const unico = [...new Set(guardado)];
+  for (let i = 0; i < n; i++) if (!unico.includes(i)) unico.push(i); // agregados nuevos, al final
+  return unico;
+}
+const visible = (i) => !(S.sesion.plan[i]?.omitido && S.sesion.plan[i]?.agregado);
+
+function htmlMover(i) {
+  const { esc } = ctx;
+  const orden = ordenVista().filter(visible);
+  const pos = orden.indexOf(i);
+  const otros = orden.filter((k) => k !== i);
+  return `<div class="cambio mover">
+      <div class="fila">
+        <button class="btn sec peq" data-acc="subir" data-i="${i}" ${pos <= 0 ? 'disabled' : ''}>▲ Subir</button>
+        <button class="btn sec peq" data-acc="bajar" data-i="${i}" ${pos >= orden.length - 1 ? 'disabled' : ''}>▼ Bajar</button>
+        <button class="btn sec peq" data-acc="mover" data-i="${i}">Listo</button>
+      </div>
+      <label for="mover-${i}">Ponerlo justo después de</label>
+      <select id="mover-${i}" data-mover="${i}"><option value="">Elige un ejercicio…</option>
+        <option value="-1">(al principio)</option>
+        ${otros.map((k) => `<option value="${k}">${esc(S.sesion.plan[k].nombre)}</option>`).join('')}</select>
+      <p class="tenue">Solo cambia el orden en pantalla de esta sesión; la rutina no cambia.</p>
+    </div>`;
+}
+
+// Mueve el ejercicio i: 'subir' / 'bajar' entre los visibles, o justo después de «despues» (-1 = al principio).
+async function moverEjercicio(i, como, despues) {
+  const s = S.sesion;
+  const orden = ordenVista();
+  const vis = orden.filter(visible);
+  let nuevo;
+  if (como === 'despues') {
+    nuevo = orden.filter((k) => k !== i);
+    const at = despues === -1 ? 0 : nuevo.indexOf(despues) + 1;
+    nuevo.splice(at, 0, i);
+  } else {
+    const p = vis.indexOf(i);
+    const q = como === 'subir' ? p - 1 : p + 1;
+    if (q < 0 || q >= vis.length) return;
+    const otro = vis[q];
+    nuevo = orden.slice();
+    const a = nuevo.indexOf(i), b = nuevo.indexOf(otro);
+    [nuevo[a], nuevo[b]] = [nuevo[b], nuevo[a]];
+  }
+  s.orden_vista = nuevo;
+  await persistir(s);
+  // Reacomoda las tarjetas sin volver a dibujarlas (no se pierde lo que escribiste).
+  const ref = document.getElementById('cardio-ses');
+  for (const k of nuevo) { const nodo = document.getElementById(`ej-${k}`); if (nodo && ref) ref.before(nodo); }
+  S.bloques.forEach((bq, k) => { if (bq.moviendo) pintarBloque(k); });
+  document.getElementById(`ej-${i}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
 function pintarBloque(i) {
   const { esc } = ctx;
   const b = S.bloques[i];
@@ -389,6 +450,7 @@ function pintarBloque(i) {
       ${textoAprox(b) ? `<div class="ej-detalle aprox">${textoAprox(b)}</div>` : ''}
       ${b.filas.map((f, j) => filaHtml(i, j, f)).join('')}
       <div class="fila" style="margin-top:6px">
+        <button class="btn sec peq" data-acc="mover" data-i="${i}">⇅ Mover</button>
         <button class="btn sec peq" data-acc="extra" data-i="${i}">+ serie</button>
         ${b.filas.length > 1 && !b.filas.at(-1).hecha ? `<button class="btn sec peq" data-acc="menos" data-i="${i}">− serie</button>` : ''}
         ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="cambiar" data-i="${i}">Cambiar por hoy</button>` : ''}
@@ -396,6 +458,7 @@ function pintarBloque(i) {
         ${hechas === 0 && !b.cambiando ? `<button class="btn sec peq" data-acc="quitar" data-i="${i}">${e.agregado ? 'Quitar' : 'Quitar hoy'}</button>` : ''}
         ${e.biserie && sig?.biserie === e.biserie ? `<span class="tenue">Sin descanso: sigue con ${esc(sig.nombre)}</span>` : ''}
       </div>
+      ${b.moviendo ? htmlMover(i) : ''}
       ${b.cambiando ? htmlCambio(i, e.nombre) : ''}
     </div>`;
   const nodo = document.getElementById(`ej-${i}`);
@@ -708,6 +771,15 @@ function guardarBorrador(i, j) {
 }
 
 function alEscribir(ev) {
+  const mov = ev.target.closest('[data-mover]');
+  if (mov) {
+    if (mov.value === '') return;
+    const i = Number(mov.dataset.mover);
+    S.bloques[i].moviendo = false;
+    pintarBloque(i);
+    moverEjercicio(i, 'despues', Number(mov.value)).catch((e) => ctx.aviso(`Error: ${e.message}`, 'error'));
+    return;
+  }
   const busca = ev.target.closest('[data-busca]');
   if (busca) {
     // Solo se repinta la lista, para no perder el teclado ni el cursor.
@@ -770,6 +842,8 @@ async function alTocar(ev) {
     if (acc === 'agregar-fin') return agregarAlFinal(Number(el.dataset.k));
     if (acc === 'agregar-cardio' || acc?.startsWith('cardio-')) return accionCardio(acc, Number(el.dataset.k));
     if (acc === 'hist') { b.verHist = !b.verHist; return pintarBloque(i); }
+    if (acc === 'mover') { b.moviendo = !b.moviendo; return pintarBloque(i); }
+    if (acc === 'subir' || acc === 'bajar') return moverEjercicio(i, acc);
     if (acc === 'ali') {
       const clave = el.dataset.tipo === 'comida' ? Number(el.dataset.clave) : el.dataset.clave;
       await alternarItemEntreno(el.dataset.tipo, clave);
