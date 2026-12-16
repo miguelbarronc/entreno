@@ -20,6 +20,8 @@ Versión 0.7.0.
   en una rutina ni en la sesión abierta y no es del catálogo inicial; si no, **Ocultar** (`activo: false`, se conserva el
   historial; «Ejercicios ocultos» al final para mostrarlo otra vez). En la sesión, crear un ejercicio nuevo pide
   confirmación. Quitar un ejercicio que se había cambiado deja marcado el original.
+- 0.9.5: **Sesión → ⇅ Mover:** subir, bajar o poner un ejercicio justo después de otro (para biseries). Solo cambia el
+  orden en pantalla de esa sesión (`sesion.orden_vista`); el plan, `orden_plan` de las series, el reporte y la rutina no cambian.
 
 ## Respaldo y restauración (`js/respaldo.js`)
 - **Exportar:** Ajustes → Exportar respaldo → Compartir → Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS. En la PC aparece en `H:\Mi unidad\ENTRENAMIENTO\RESPALDOS`.
