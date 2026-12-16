@@ -61,6 +61,61 @@ export async function compartirRespaldo(archivo) {
   return true;
 }
 
+// ---------- respaldo automático a Drive (v0.9.3) ----------
+// Manda el respaldo a un Apps Script de tu cuenta de Google, que lo guarda en ENTRENAMIENTO/RESPALDOS.
+// La dirección y la clave viven en localStorage (no en la base): así no viajan dentro de los respaldos
+// ni se borran al restaurar, y nunca están en el código publicado.
+const LS_URL = 'entreno_auto_url';
+const LS_CLAVE = 'entreno_auto_clave';
+const URL_VALIDA = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+
+export function confAuto() {
+  return { url: localStorage.getItem(LS_URL) || '', clave: localStorage.getItem(LS_CLAVE) || '' };
+}
+
+export function guardarConfAuto(url, clave) {
+  url = String(url || '').trim();
+  clave = String(clave || '').trim();
+  if (!url && !clave) { localStorage.removeItem(LS_URL); localStorage.removeItem(LS_CLAVE); return; }
+  if (!URL_VALIDA.test(url)) throw new Error('La dirección debe ser la del Apps Script: https://script.google.com/macros/s/…/exec');
+  if (clave.length < 20) throw new Error('La clave está incompleta.');
+  localStorage.setItem(LS_URL, url);
+  localStorage.setItem(LS_CLAVE, clave);
+}
+
+let enVuelo = null; // evita dos envíos a la vez (al cerrar la sesión y al abrir la app)
+
+// Devuelve { estado: 'ok' | 'sin_configurar' | 'sin_internet' | 'error', nombre?, mensaje? }. Nunca lanza.
+export function respaldoAutomatico(version) {
+  if (!enVuelo) enVuelo = enviarAuto(version).finally(() => { enVuelo = null; });
+  return enVuelo;
+}
+
+async function enviarAuto(version) {
+  const { url, clave } = confAuto();
+  if (!url || !clave) return { estado: 'sin_configurar' };
+  if (navigator.onLine === false) return { estado: 'sin_internet' };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const datos = await armarDatos(version);
+    const nombre = `entreno_${sello()}.json`;
+    // text/plain evita la consulta previa (CORS) que Apps Script no contesta.
+    const r = await fetch(url, {
+      method: 'POST', redirect: 'follow', signal: ctrl.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ clave, nombre, contenido: JSON.stringify(datos, null, 1) }),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j?.ok) throw new Error(j?.error || `el servidor respondió ${r.status}`);
+    await escribirConfig('ultimo_respaldo_at', datos.exportado_at);
+    return { estado: 'ok', nombre: j.nombre };
+  } catch (e) {
+    const mensaje = e.name === 'AbortError' ? 'tardó demasiado' : e.message;
+    return { estado: navigator.onLine === false ? 'sin_internet' : 'error', mensaje };
+  } finally { clearTimeout(t); }
+}
+
 // Revisa el archivo ANTES de tocar la base: formato, tablas, conteos y huella.
 export async function leerRespaldo(texto) {
   let d;

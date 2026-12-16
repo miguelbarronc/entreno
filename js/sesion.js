@@ -1394,6 +1394,29 @@ async function pantallaGuardada(sesionId) {
   });
   ctx.$('#a-inicio').onclick = () => ctx.ir('inicio');
   window.scrollTo(0, 0);
+  if (respaldo) respaldarSolo();
+}
+
+// v0.9.3: al cerrar la sesión se respalda sola en Drive (si está configurado en Ajustes).
+// El botón manual se queda como plan B si falla o si no hay internet.
+async function respaldarSolo() {
+  const txt = () => ctx.$('#resp-texto');
+  if (!ctx.respaldoAutomatico) return;
+  const previo = txt()?.innerHTML;
+  if (txt()) txt().textContent = '⏳ Respaldando en Google Drive…';
+  const r = await ctx.respaldoAutomatico();
+  if (!txt()) return; // ya cambió de pantalla
+  if (r.estado === 'ok') {
+    ctx.aviso('Respaldo automático guardado en Drive.');
+    txt().textContent = `✅ Respaldada automáticamente en Drive (${r.nombre}).`;
+    ctx.$('#respaldar-ya')?.remove();
+  } else if (r.estado === 'sin_configurar') {
+    txt().innerHTML = `${previo}<br><br>Para que se respalde sola, configura el <b>Respaldo automático</b> en Ajustes.`;
+  } else {
+    if (r.estado === 'error') registrarError('sesion', `Respaldo automático: ${r.mensaje}`);
+    txt().innerHTML = `⚠️ No se pudo respaldar solo (${ctx.esc(r.estado === 'sin_internet' ? 'sin internet' : r.mensaje)}).
+      Se reintentará al abrir la app con internet, o respáldala ahora con el botón.`;
+  }
 }
 
 function cerrar() {

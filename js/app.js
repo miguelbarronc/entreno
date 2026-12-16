@@ -2,7 +2,7 @@
 import { abrir, todos, guardar, contar, leerConfig, escribirConfig, normalizar, registrarError, porIndice } from './db.js';
 import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
-import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo, estadoLocal, copiaPrevia, deshacerRestauracion } from './respaldo.js';
+import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo, estadoLocal, copiaPrevia, deshacerRestauracion, respaldoAutomatico, confAuto, guardarConfAuto } from './respaldo.js';
 import { configurar, sesionEnCurso, iniciarSesion, pantallaSesion, reanudar, reiniciarEstado, ultimaSesionCompletada, textoResumen, compartirTexto, avisoCompartir, leerModoAviso, guardarModoAviso, probarAviso } from './sesion.js';
 
 import { importarSugerenciasIA, sugerenciasIAPendientes, extraerSugerencias, estadoBloque } from './progresion.js';
@@ -11,7 +11,7 @@ import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.9.2';
+export const VERSION = '0.9.3';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -497,6 +497,7 @@ async function ajustes() {
   const BARRAS = unidad === 'lb' ? [45, 35, 25, 20, 15] : [20, 15, 10, 7];
   // El archivo se arma antes del toque: iOS solo abre Compartir si se llama directo desde el gesto.
   let respaldo = await armarRespaldo(VERSION);
+  const auto = confAuto();
   const textoErrores = errores.slice().reverse().map((e) => `${e.fecha_hora} [${e.pantalla}] ${e.mensaje}${e.detalle ? `\n  ${e.detalle.split('\n').slice(0, 3).join('\n  ')}` : ''}`).join('\n');
 
   vista.innerHTML = `
@@ -548,6 +549,16 @@ async function ajustes() {
       <p class="tenue">Incluye todo: sesiones, series, rutinas, catálogo, Salud, sugerencias, alimentación y ajustes. En Compartir elige
       <b>Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS</b>.</p>
       <button class="btn ancho" id="exportar">Exportar respaldo (${(respaldo.size / 1024).toFixed(0)} KB)</button>
+      <h3>Respaldo automático a Drive</h3>
+      <p class="tenue">${auto.url ? '✅ Activo: al cerrar cada sesión se guarda solo en ENTRENAMIENTO → RESPALDOS.' : 'Apagado. Pega la dirección y la clave de tu Apps Script (guía: ENTRENAMIENTO → HERRAMIENTAS → LEEME respaldo automatico).'}</p>
+      <label for="auto-url">Dirección del Apps Script (termina en /exec)</label>
+      <input type="url" id="auto-url" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(auto.url)}" placeholder="https://script.google.com/macros/s/…/exec">
+      <label for="auto-clave">Clave</label>
+      <input type="password" id="auto-clave" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(auto.clave)}">
+      <div class="fila" style="margin-top:10px">
+        <button class="btn peq" id="auto-guardar">Guardar y probar</button>
+        ${auto.url ? '<button class="btn sec peq" id="auto-quitar">Apagar</button>' : ''}
+      </div>
       <h3>Restaurar</h3>
       <p class="tenue">Para un teléfono nuevo o si se perdieron los datos. Elige el archivo <b>entreno_AAAA-MM-DD_HHMM.json</b> más reciente
       de Archivos → Google Drive → ENTRENAMIENTO → RESPALDOS. Reemplaza todo lo que hay en este teléfono.</p>
@@ -642,6 +653,26 @@ async function ajustes() {
       registrarError('ajustes', e.message, e.stack);
     }
   };
+  $('#auto-guardar').onclick = async () => {
+    try {
+      guardarConfAuto($('#auto-url').value, $('#auto-clave').value);
+    } catch (e) { aviso(e.message, 'error'); return; }
+    if (!confAuto().url) { aviso('Respaldo automático apagado.'); ajustes(); return; }
+    aviso('Probando: enviando un respaldo a Drive…');
+    const r = await respaldoAutomatico(VERSION);
+    if (r.estado === 'ok') aviso(`Listo: ${r.nombre} quedó en Drive. Desde ahora se respalda solo.`);
+    else {
+      aviso(`Guardado, pero la prueba falló: ${r.estado === 'sin_internet' ? 'sin internet' : r.mensaje}.`, 'error');
+      if (r.estado === 'error') registrarError('ajustes', `Respaldo automático: ${r.mensaje}`);
+    }
+    ajustes();
+  };
+  $('#auto-quitar')?.addEventListener('click', async () => {
+    if (!(await confirmar('Se apagará el respaldo automático (el manual sigue disponible). ¿Apagar?', 'Apagar'))) return;
+    guardarConfAuto('', '');
+    aviso('Respaldo automático apagado.');
+    ajustes();
+  });
   $('#archivo-resp').onchange = async (ev) => {
     try {
       const a = await leerArchivo(ev.target);
@@ -751,6 +782,7 @@ async function arrancar() {
   configurar({
     vista, $, esc, aviso, confirmar, ir, conectarSalud, htmlPegarSalud: HTML_PEGAR_SALUD,
     armarRespaldo: () => armarRespaldo(VERSION), compartirRespaldo,
+    respaldoAutomatico: () => respaldoAutomatico(VERSION),
   });
   configurarProgreso({ vista, $, esc, aviso, confirmar, ir });
   configurarAlimentacion({ vista, $, esc, aviso, confirmar, leerArchivo });
@@ -758,6 +790,21 @@ async function arrancar() {
   await leerModoAviso();
   await reanudar();
   ir('inicio');
+  reintentarRespaldo();
+}
+
+// v0.9.3: si quedaron sesiones sin respaldar (p. ej. sin internet en el gimnasio), se reintenta al abrir la app.
+async function reintentarRespaldo() {
+  try {
+    if (!confAuto().url) return;
+    const pendientes = (await estadoLocal(await leerConfig('ultimo_respaldo_at'))).posteriores;
+    if (!pendientes) return;
+    const r = await respaldoAutomatico(VERSION);
+    if (r.estado === 'ok') {
+      aviso('Respaldo automático guardado en Drive.');
+      if (rutaActual === 'inicio' && !(await sesionEnCurso())) inicio();
+    } else if (r.estado === 'error') registrarError('arranque', `Respaldo automático: ${r.mensaje}`);
+  } catch (e) { registrarError('arranque', e.message, e.stack); }
 }
 
 arrancar().catch((e) => {
