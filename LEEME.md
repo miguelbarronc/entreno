@@ -13,6 +13,10 @@ Versión 0.7.0.
   - **Sesión → Cambiar por hoy:** sustituye un ejercicio solo en esa sesión (mismo esquema de series y reps). Ofrece primero los del mismo grupo, busca en todo el catálogo o crea uno nuevo (origen `sesion`). La rutina no cambia; el plan de la sesión guarda `sustituye` con el original. Solo se puede antes de registrar series de ese ejercicio.
   - **Sesión guardada → Respaldar ahora:** exporta el respaldo con la sesión recién cerrada.
 
+- 0.9.3: **Respaldo automático a Drive** al cerrar cada sesión, por medio de un Apps Script de la cuenta personal
+  (guía: `ENTRENAMIENTO\HERRAMIENTAS\LEEME respaldo automatico.md`). Se configura en Ajustes (dirección y clave en
+  localStorage, fuera de los respaldos). Si no hay internet, reintenta al abrir la app. El respaldo manual sigue igual.
+
 ## Respaldo y restauración (`js/respaldo.js`)
 - **Exportar:** Ajustes → Exportar respaldo → Compartir → Guardar en Archivos → Google Drive → Mi unidad → ENTRENAMIENTO → RESPALDOS. En la PC aparece en `H:\Mi unidad\ENTRENAMIENTO\RESPALDOS`.
 - **Archivo:** `entreno_AAAA-MM-DD_HHMM.json`, formato `respaldo_entreno_v1`. Lleva las 10 tablas (ejercicios, rutinas, sesiones, series, medidas, molestias, salud, sugerencias, config, errores), el conteo de filas por tabla y la huella SHA-256 de los datos.
