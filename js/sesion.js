@@ -495,7 +495,12 @@ async function quitar(i) {
   limpiarBloque(i);
   if (s.extras) delete s.extras[i];
   if (e.agregado && i === s.plan.length - 1) s.plan = s.plan.slice(0, -1);
-  else s.plan[i] = { ...e, omitido: { motivo: '' } };
+  else if (e.sustituye) {
+    // v0.9.4: si lo habías cambiado por otro, se quita el ORIGINAL (así el reporte dice qué ejercicio de la rutina no se hizo).
+    const { sustituye: o, ...resto } = e;
+    s.plan[i] = { ...resto, nombre: o.nombre, ejercicio_id: o.ejercicio_id, grupo: o.grupo, ...(o.notas ? { notas: o.notas } : {}),
+      ...(o.alternativa ? { alternativa: o.alternativa } : {}), omitido: { motivo: '' } };
+  } else s.plan[i] = { ...e, omitido: { motivo: '' } };
   if (S.bloques[i]) S.bloques[i].cambiando = false;
   await persistir(s);
   await pantallaSesion(s);
@@ -575,6 +580,9 @@ function pintarAgregarOtro() {
       <button class="btn sec peq" data-acc="agregar-otro">Cancelar</button>
     </div>` : '';
 }
+
+// v0.9.4: la lista se acomoda mientras escribes y un toque podía crear «Remo» a medio escribir. Ahora se confirma.
+const confirmarNuevo = (nombre) => ctx.confirmar(`¿Crear «${nombre}» como ejercicio NUEVO en el catálogo? Si es uno que ya existe, toca Cancelar y elígelo de la lista.`, 'Crear');
 
 async function crearEjercicio(nombre, base) {
   const norm = normalizar(nombre);
@@ -782,13 +790,18 @@ async function alTocar(ev) {
     }
     if (acc === 'agregar-crear') {
       const nombre = document.getElementById('busca-add')?.value.trim() || '';
-      return nombre.length >= 3 ? agregarEjercicio(await crearEjercicio(nombre, null)) : undefined;
+      if (nombre.length < 3 || !(await confirmarNuevo(nombre))) return undefined;
+      return agregarEjercicio(await crearEjercicio(nombre, null));
     }
     if (acc === 'cambiar' || acc === 'no-cambiar') { b.cambiando = acc === 'cambiar'; return pintarBloque(i); }
     if (acc === 'original') return volverAlOriginal(i);
     if (acc === 'elegir' || acc === 'crear') {
       if (b.filas.some((x) => x.hecha)) return ctx.aviso('Ya registraste series de este ejercicio.', 'error');
-      if (acc === 'crear') return crearYSustituir(i, document.getElementById(`busca-${i}`)?.value.trim() || '');
+      if (acc === 'crear') {
+        const nombre = document.getElementById(`busca-${i}`)?.value.trim() || '';
+        if (nombre.length < 3 || !(await confirmarNuevo(nombre))) return undefined;
+        return crearYSustituir(i, nombre);
+      }
       const ej = S.catalogo.find((x) => x.id === Number(el.dataset.ej));
       return ej ? sustituir(i, ej) : undefined;
     }

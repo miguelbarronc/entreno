@@ -157,7 +157,8 @@ export function armarReporte(tablas, opciones = {}) {
       if (e.omitido && e.agregado) return;
       if (e.omitido) {
         const motivo = String(e.omitido.motivo || '').toLowerCase();
-        quitados.push(`${fechaCorta(s.fecha)}: ${e.nombre}${motivo ? ` (${motivo})` : ''}`);
+        // Si se había cambiado por otro antes de quitarlo, lo que no se hizo es el de la rutina (v0.9.4).
+        quitados.push(`${fechaCorta(s.fecha)}: ${e.sustituye?.nombre || e.nombre}${motivo ? ` (${motivo})` : ''}`);
         return;
       }
       const hechas = efectivas(s.id, { orden: i });

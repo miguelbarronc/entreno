@@ -1,5 +1,5 @@
 // Entreno - fase 1: estructura, base local, catálogo, rutinas, respaldo y diagnóstico.
-import { abrir, todos, guardar, contar, leerConfig, escribirConfig, normalizar, registrarError, porIndice } from './db.js';
+import { abrir, todos, guardar, borrar, contar, leerConfig, escribirConfig, normalizar, registrarError, porIndice } from './db.js';
 import { sembrarCatalogo, GRUPOS, EQUIPOS } from './catalogo.js';
 import { importarRutina, activarRutina, rutinaActiva, textoEsquema } from './rutinas.js';
 import { armarRespaldo, compartirRespaldo, leerRespaldo, restaurarRespaldo, estadoLocal, copiaPrevia, deshacerRestauracion, respaldoAutomatico, confAuto, guardarConfAuto } from './respaldo.js';
@@ -11,7 +11,7 @@ import { importarTextoSalud, disposicion, pareceSalud } from './salud.js';
 import { configurarProgreso, pantallaProgreso } from './progreso.js';
 import { configurarAlimentacion, pantallaAlimentacion, leerSistema, guardarSistema, tarjetaSiguienteComida } from './alimentacion.js';
 
-export const VERSION = '0.9.3';
+export const VERSION = '0.9.4';
 
 // Android (Chrome) avisa cuando la app se puede instalar; se guarda el evento para el botón «Instalar».
 let promptInstalar = null;
@@ -410,8 +410,19 @@ async function rutinas() {
   }));
 }
 
+let catEditando = null; // id del ejercicio abierto para editar en Catálogo
 async function catalogo() {
-  const ejercicios = (await todos('ejercicios')).filter((e) => e.activo !== false);
+  const todosEj = await todos('ejercicios');
+  const ejercicios = todosEj.filter((e) => e.activo !== false);
+  const ocultos = todosEj.filter((e) => e.activo === false);
+  // v0.9.4: para decidir si un ejercicio se puede borrar o solo ocultar.
+  const [seriesTodas, rutinasTodas, enCurso] = await Promise.all([todos('series'), todos('rutinas'), sesionEnCurso()]);
+  const conSeries = new Set(seriesTodas.map((s) => s.ejercicio_id));
+  const enRutina = new Set(rutinasTodas.flatMap((r) => r.dias.flatMap((d) => d.ejercicios.map((e) => e.ejercicio_id))));
+  const enSesion = new Set((enCurso?.plan || []).map((e) => e.ejercicio_id));
+  const usoDe = (e) => [conSeries.has(e.id) && 'tiene series registradas', enRutina.has(e.id) && 'está en una rutina', enSesion.has(e.id) && 'está en la sesión abierta'].filter(Boolean);
+  // Los del catálogo inicial volverían a aparecer al abrir la app: esos solo se ocultan.
+  const borrable = (e) => e.origen !== 'catalogo' && !usoDe(e).length;
   const grupos = [...new Set(ejercicios.map((e) => e.grupo))].sort();
   // El incremento se guarda en kg. En libras solo hay tres pasos prácticos, los mismos que usa la sesión.
   const unidad = await leerConfig('unidad_peso', 'kg');
@@ -430,9 +441,13 @@ async function catalogo() {
       <input type="search" id="buscar" placeholder="Buscar ejercicio">
       <select id="grupo" style="margin-top:8px"><option value="">Todos los grupos (${ejercicios.length})</option>
         ${grupos.map((g) => `<option>${esc(g)}</option>`).join('')}</select>
-      <p class="tenue" style="margin-bottom:0"><b>Sube de:</b> lo que aumentan los botones − / + y las sugerencias en ese ejercicio. Ajústalo a los discos o mancuernas de tu gimnasio.</p>
+      <p class="tenue" style="margin-bottom:0"><b>Sube de:</b> lo que aumentan los botones − / + y las sugerencias en ese ejercicio. Ajústalo a los discos o mancuernas de tu gimnasio.
+      Toca el nombre de un ejercicio para cambiarlo, borrarlo u ocultarlo.</p>
     </div>
     <div class="tarjeta"><ul class="lista" id="lista-ej"></ul></div>
+    ${ocultos.length ? `<div class="tarjeta"><details><summary>Ejercicios ocultos (${ocultos.length})</summary><ul class="lista">${ocultos
+    .sort((a, b) => a.nombre.localeCompare(b.nombre)).map((e) => `<li><div class="ej-fila"><div><div class="ej-nombre">${esc(e.nombre)}</div><div class="ej-detalle">${esc(e.grupo)}</div></div>
+      <button class="btn sec peq" data-mostrar="${e.id}">Mostrar</button></div></li>`).join('')}</ul></details></div>` : ''}
     <div class="tarjeta"><details><summary>Agregar ejercicio</summary>
       <label for="n-nombre">Nombre</label><input id="n-nombre">
       <label for="n-grupo">Grupo muscular</label><select id="n-grupo">${GRUPOS.map((g) => `<option>${g}</option>`).join('')}</select>
@@ -449,10 +464,25 @@ async function catalogo() {
       .filter((e) => (!g || e.grupo === g) && (!q || e.nombre_norm.includes(q)))
       .sort((a, b) => a.grupo.localeCompare(b.grupo) || a.nombre.localeCompare(b.nombre));
     $('#lista-ej').innerHTML = filtrados.map((e) => `
-      <li><div class="ej-fila"><div><div class="ej-nombre">${esc(e.nombre)}</div>
-      <div class="ej-detalle">${esc(e.grupo)} · ${esc(e.equipo)} · ${e.tipo === 'basico' ? 'básico' : 'accesorio'}${e.origen === 'rutina' ? ' · agregado por una rutina' : e.origen === 'sesion' ? ' · agregado en una sesión' : ''}</div></div>
-      <label class="inc-ej"><span class="tenue">Sube de</span><select data-inc="${e.id}" aria-label="Incremento de ${esc(e.nombre)}">${opcionesInc(e)}</select></label></div></li>`).join('')
+      <li><div class="ej-fila"><div><button class="ej-nombre ej-boton" data-edit="${e.id}">${esc(e.nombre)} <span class="tenue">${catEditando === e.id ? '▴' : '✎'}</span></button>
+      <div class="ej-detalle">${esc(e.grupo)} · ${esc(e.equipo)} · ${e.tipo === 'basico' ? 'básico' : 'accesorio'}${e.origen === 'rutina' ? ' · agregado por una rutina' : e.origen === 'sesion' ? ' · agregado en una sesión' : e.origen === 'propio' ? ' · agregado por ti' : ''}</div></div>
+      <label class="inc-ej"><span class="tenue">Sube de</span><select data-inc="${e.id}" aria-label="Incremento de ${esc(e.nombre)}">${opcionesInc(e)}</select></label></div>
+      ${catEditando === e.id ? formEditar(e) : ''}</li>`).join('')
       || '<li class="tenue">Sin resultados.</li>';
+  };
+  const formEditar = (e) => {
+    const uso = usoDe(e);
+    return `<div class="cambio" id="ed-ej">
+      <label for="e-nombre">Nombre</label><input id="e-nombre" value="${esc(e.nombre)}">
+      <label for="e-grupo">Grupo muscular</label><select id="e-grupo">${[...new Set([...GRUPOS, e.grupo])].map((g) => `<option ${g === e.grupo ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>
+      <label for="e-equipo">Equipo</label><select id="e-equipo">${[...new Set([...EQUIPOS, e.equipo])].map((g) => `<option ${g === e.equipo ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>
+      <label for="e-tipo">Tipo</label><select id="e-tipo"><option value="basico" ${e.tipo === 'basico' ? 'selected' : ''}>Básico</option><option value="accesorio" ${e.tipo !== 'basico' ? 'selected' : ''}>Accesorio</option></select>
+      <div class="fila" style="margin-top:10px"><button class="btn peq" data-acc-ej="guardar">Guardar</button>
+        ${borrable(e) ? '<button class="btn sec peq" data-acc-ej="borrar">Borrar</button>' : '<button class="btn sec peq" data-acc-ej="ocultar">Ocultar</button>'}
+        <button class="btn sec peq" data-acc-ej="cerrar">Cerrar</button></div>
+      <p class="tenue">${borrable(e) ? 'No tiene series ni está en ninguna rutina: se puede borrar.'
+    : `No se puede borrar porque ${uso.length ? uso.join(' y ') : 'es del catálogo inicial'}. «Ocultar» lo quita de las listas y conserva tu historial.`}</p>
+    </div>`;
   };
   $('#buscar').oninput = pintar;
   $('#grupo').onchange = pintar;
@@ -471,6 +501,50 @@ async function catalogo() {
       registrarError('catalogo', err.message, err.stack);
     }
   };
+
+  $('#lista-ej').onclick = async (ev) => {
+    const ed = ev.target.closest('[data-edit]');
+    if (ed) { catEditando = catEditando === Number(ed.dataset.edit) ? null : Number(ed.dataset.edit); return pintar(); }
+    const acc = ev.target.closest('[data-acc-ej]')?.dataset.accEj;
+    const e = ejercicios.find((x) => x.id === catEditando);
+    if (!acc || !e) return;
+    try {
+      if (acc === 'cerrar') { catEditando = null; return pintar(); }
+      if (acc === 'guardar') {
+        const nombre = $('#e-nombre').value.trim();
+        if (nombre.length < 3) return aviso('Escribe el nombre completo.', 'error');
+        const norm = normalizar(nombre);
+        const otro = todosEj.find((x) => x.nombre_norm === norm && x.id !== e.id);
+        if (otro) return aviso(`Ya existe «${otro.nombre}»${otro.activo === false ? ' (oculto)' : ''}.`, 'error');
+        Object.assign(e, { nombre, nombre_norm: norm, grupo: $('#e-grupo').value, equipo: $('#e-equipo').value, tipo: $('#e-tipo').value });
+        await guardar('ejercicios', e);
+        aviso(`Guardado: ${nombre}. Tu historial se conserva.`);
+      }
+      if (acc === 'borrar') {
+        if (!borrable(e)) return;
+        if (!(await confirmar(`¿Borrar «${e.nombre}» del catálogo? No tiene series ni está en ninguna rutina. No se puede deshacer.`, 'Borrar'))) return;
+        await borrar('ejercicios', e.id);
+        aviso(`Borrado: ${e.nombre}.`);
+      }
+      if (acc === 'ocultar') {
+        if (!(await confirmar(`¿Ocultar «${e.nombre}»? Ya no saldrá en las listas para cambiar o agregar; tu historial se conserva y puedes mostrarlo otra vez al final del Catálogo.`, 'Ocultar'))) return;
+        await guardar('ejercicios', { ...e, activo: false });
+        aviso(`Oculto: ${e.nombre}.`);
+      }
+      catEditando = null;
+      catalogo();
+    } catch (err) {
+      aviso(`No se pudo guardar: ${err.message}`, 'error');
+      registrarError('catalogo', err.message, err.stack);
+    }
+  };
+  vista.querySelectorAll('[data-mostrar]').forEach((b) => (b.onclick = async () => {
+    const e = ocultos.find((x) => x.id === Number(b.dataset.mostrar));
+    if (!e) return;
+    await guardar('ejercicios', { ...e, activo: true });
+    aviso(`${e.nombre} vuelve a aparecer.`);
+    catalogo();
+  }));
 
   $('#n-guardar').onclick = async () => {
     const nombre = $('#n-nombre').value.trim();
